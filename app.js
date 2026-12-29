@@ -204,26 +204,92 @@ function isBundledFormulaUrl(url) {
   return /^\.?\/?formulas\/[\w-]+\.b64$/.test(String(url || '').trim());
 }
 
-async function openBundledFormulaPdf(title, url) {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('fetch failed: ' + res.status);
-    const b64 = (await res.text()).replace(/\s/g, '');
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
-    openModal(title || 'דף נוסחאות', `
-      <div class="space-between" style="margin-bottom:10px;flex-wrap:wrap;">
-        <span class="muted small">דף הנוסחאות שמור בתוך האפליקציה.</span>
-        <a class="btn btn-xs btn-primary" href="${blobUrl}" target="_blank" rel="noopener noreferrer">${icon('external')} פתח במסך מלא</a>
+// Page counts of the bundled sheets, rendered to WebP images
+// (formulas/<slug>-p<N>.b64). Images are shown instead of an embedded PDF
+// because iOS Safari renders blob: PDFs in an iframe as a blank frame.
+const BUNDLED_FORMULA_PAGES = {
+  'physics-3': 9,
+  'complex-functions': 1,
+  'general-chemistry': 3,
+  'electrical-engineering-2': 4
+};
+
+async function fetchBundledB64(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('fetch failed: ' + res.status);
+  return (await res.text()).replace(/\s/g, '');
+}
+
+function openBundledFormulaPdf(title, url) {
+  const slug = (String(url || '').match(/formulas\/([\w-]+)\.b64$/) || [])[1] || '';
+  const pageCount = BUNDLED_FORMULA_PAGES[slug] || 0;
+  const base = String(url || '').replace(/[\w-]+\.b64$/, '');
+  let zoom = 1;
+
+  openModal(title || 'דף נוסחאות', `
+    <div class="space-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+      <span class="muted small">דף הנוסחאות שמור בתוך האפליקציה${pageCount > 1 ? ` · ${pageCount} עמודים` : ''}. אפשר להגדיל עם הכפתורים או בלחיצה על העמוד.</span>
+      <div class="flex-wrap" style="gap:6px;">
+        <button class="btn btn-xs" id="formula-zoom-out" aria-label="הקטן">−</button>
+        <button class="btn btn-xs" id="formula-zoom-in" aria-label="הגדל">+</button>
+        <button class="btn btn-xs btn-primary" id="formula-download-pdf">${icon('external')} הורד PDF מקורי</button>
       </div>
-      <iframe class="pdf-frame" src="${blobUrl}"></iframe>
-    `, { wide: true });
-  } catch (e) {
-    console.warn('Failed opening bundled formula sheet', e);
-    toast('לא הצלחתי לטעון את דף הנוסחאות', 'error');
-  }
+    </div>
+    <div class="formula-pages" id="formula-pages">
+      <div class="muted small" id="formula-pages-status">טוען עמודים…</div>
+    </div>
+  `, {
+    wide: true,
+    onMount: async (root) => {
+      const box = root.querySelector('#formula-pages');
+      const status = root.querySelector('#formula-pages-status');
+      const applyZoom = () => {
+        box.querySelectorAll('img.formula-page-img').forEach(img => {
+          img.style.width = (zoom * 100) + '%';
+        });
+      };
+      root.querySelector('#formula-zoom-in').onclick = () => { zoom = Math.min(3, zoom + 0.5); applyZoom(); };
+      root.querySelector('#formula-zoom-out').onclick = () => { zoom = Math.max(1, zoom - 0.5); applyZoom(); };
+      root.querySelector('#formula-download-pdf').onclick = async () => {
+        try {
+          const b64 = await fetchBundledB64(url);
+          const bin = atob(b64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = slug + '.pdf';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+        } catch (e) {
+          console.warn('Failed downloading bundled formula PDF', e);
+          toast('לא הצלחתי להוריד את ה-PDF', 'error');
+        }
+      };
+
+      if (!pageCount) { status.textContent = 'לא נמצאו עמודים לדף הנוסחאות.'; return; }
+      try {
+        for (let p = 1; p <= pageCount; p++) {
+          const b64 = await fetchBundledB64(`${base}${slug}-p${p}.b64`);
+          const img = document.createElement('img');
+          img.className = 'formula-page-img';
+          img.alt = `עמוד ${p} מתוך ${pageCount}`;
+          img.src = 'data:image/webp;base64,' + b64;
+          img.onclick = () => { zoom = zoom > 1 ? 1 : 2; applyZoom(); };
+          box.appendChild(img);
+          if (p === 1) status.remove();
+          applyZoom();
+        }
+      } catch (e) {
+        console.warn('Failed loading bundled formula pages', e);
+        status.textContent = 'לא הצלחתי לטעון את דף הנוסחאות.';
+        toast('לא הצלחתי לטעון את דף הנוסחאות', 'error');
+      }
+    }
+  });
 }
 
 function formatExamDate(iso) {
@@ -1403,7 +1469,7 @@ function renderFormulasTab(container, course, inDrawer = false) {
     <div class="card" style="margin-bottom:12px;background:var(--primary-soft);border-color:rgba(99,102,241,0.28);">
       <div class="space-between" style="flex-wrap:wrap;">
         <div>
-          <div style="font-weight:700;">${icon('pin')} דף נוסחאות ראשי / קובץ PDF נעוץ</div>
+          <div class="pinned-formula-title">${icon('pin')} דף נוסחאות ראשי / קובץ PDF נעוץ</div>
           <div class="muted small">${pinnedHref ? 'דף נוסחאות מחובר ונגיש מכאן.' : 'חברו PDF של דף נוסחאות מ-Drive או Notability לגישה מהירה.'}</div>
         </div>
         <div class="flex-wrap">

@@ -1434,6 +1434,40 @@ a {
   background: #1e293b;
 }
 
+/* Bundled formula sheet pages (rendered images; iOS blanks blob: PDF iframes) */
+.formula-pages {
+  direction: ltr;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  max-height: 72dvh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: #fff;
+  padding: 6px;
+}
+.formula-page-img {
+  display: block;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  margin: 0 auto 8px auto;
+  cursor: zoom-in;
+}
+.formula-page-img:last-child { margin-bottom: 0; }
+
+/* Pin icon in the pinned formula-sheet card title */
+.pinned-formula-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+.pinned-formula-title svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
 /* AI Output Box */
 .ai-output {
   background: var(--surface-soft);
