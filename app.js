@@ -182,6 +182,7 @@ function safeUrl(url) {
   const s = String(url || '').trim();
   if (!s) return '';
   if (/^(https?:|shortcuts:|notability:|googledrive:|mailto:|tel:)/i.test(s)) return s;
+  if (/^(\.\/|\.\.\/|\/)/.test(s)) return s; // same-site relative path (bundled formula sheets)
   if (/^[\w-]+\.[\w.-]+/.test(s)) return 'https://' + s;
   return '';
 }
@@ -195,6 +196,39 @@ function parseDriveFileId(url) {
   m = s.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
   if (m) return m[1];
   return null;
+}
+
+// Bundled formula sheets ship as base64 text files (formulas/*.b64) so they
+// can live in the repo; they are fetched and decoded only when opened.
+function isBundledFormulaUrl(url) {
+  return /^\.?\/?formulas\/[\w-]+\.b64$/.test(String(url || '').trim());
+}
+
+async function openBundledFormulaPdf(title, url) {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('fetch failed: ' + res.status);
+    const b64 = (await res.text()).replace(/\s/g, '');
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    openModal(title || 'דף נוסחאות', `
+      <div class="space-between" style="margin-bottom:10px;flex-wrap:wrap;">
+        <span class="muted small">דף הנוסחאות שמור בתוך האפליקציה.</span>
+        <a class="btn btn-xs btn-primary" href="${blobUrl}" target="_blank" rel="noopener noreferrer">${icon('external')} פתח במסך מלא</a>
+      </div>
+      <iframe class="pdf-frame" src="${blobUrl}"></iframe>
+    `, { wide: true });
+  } catch (e) {
+    console.warn('Failed opening bundled formula sheet', e);
+    toast('לא הצלחתי לטעון את דף הנוסחאות', 'error');
+  }
+}
+
+function formatExamDate(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : '';
 }
 
 function buildDrivePreviewUrl(url) {
@@ -726,7 +760,7 @@ function renderCourseCard(c) {
       <div class="course-header">
         <div>
           <h3 class="course-title">${esc(c.name)}</h3>
-          <div class="course-meta">${[c.code, c.lecturer, c.credits ? `${c.credits} נ"ז` : ''].filter(Boolean).map(esc).join(' · ') || 'קורס פעיל'}</div>
+          <div class="course-meta">${[c.code, c.lecturer, c.credits ? `${c.credits} נ"ז` : '', c.examDate ? `מבחן ${formatExamDate(c.examDate)}` : ''].filter(Boolean).map(esc).join(' · ') || 'קורס פעיל'}</div>
         </div>
         ${st.stuckAsg ? `<span class="badge badge-warning">${icon('alert')} ${st.stuckAsg}</span>` : ''}
       </div>
@@ -877,7 +911,7 @@ function renderCourseDetail(container) {
         <div>
           <h2 style="margin:0;font-size:1.28rem;font-weight:800;">${esc(c.name)}</h2>
           <div class="course-meta" style="margin-top:4px;">
-            ${[c.code ? `מס׳ ${c.code}` : '', c.lecturer, c.credits ? `${c.credits} נ"ז` : ''].filter(Boolean).map(esc).join(' · ') || 'ללא פרטים נוספים'}
+            ${[c.code ? `מס׳ ${c.code}` : '', c.lecturer, c.credits ? `${c.credits} נ"ז` : '', c.examDate ? `מבחן מועד א׳ ${formatExamDate(c.examDate)}` : '', c.examDateB ? `מועד ב׳ ${formatExamDate(c.examDateB)}` : ''].filter(Boolean).map(esc).join(' · ') || 'ללא פרטים נוספים'}
           </div>
           <div class="flex-wrap" style="margin-top:9px;">
             <span class="badge badge-neutral">מטלות: ${st.doneAsg}/${st.totalAsg} (${asgPct}%)</span>
@@ -1361,7 +1395,7 @@ function renderFormulasTab(container, course, inDrawer = false) {
     return catOk && qOk;
   });
 
-  const pinnedPreview = buildDrivePreviewUrl(course.pinnedFormulaUrl);
+  const pinnedPreview = buildDrivePreviewUrl(course.pinnedFormulaUrl) || isBundledFormulaUrl(course.pinnedFormulaUrl);
   const pinnedHref = safeUrl(course.pinnedFormulaUrl);
   const prereq = course.prereqCourseId ? getCourse(course.prereqCourseId) : null;
 
@@ -1370,7 +1404,7 @@ function renderFormulasTab(container, course, inDrawer = false) {
       <div class="space-between" style="flex-wrap:wrap;">
         <div>
           <div style="font-weight:700;">${icon('pin')} דף נוסחאות ראשי / קובץ PDF נעוץ</div>
-          <div class="muted small">${pinnedHref ? 'קובץ חיצוני מ-Drive / Notability מחובר ונגיש מכאן.' : 'חברו PDF של דף נוסחאות מ-Drive או Notability לגישה מהירה.'}</div>
+          <div class="muted small">${pinnedHref ? 'דף נוסחאות מחובר ונגיש מכאן.' : 'חברו PDF של דף נוסחאות מ-Drive או Notability לגישה מהירה.'}</div>
         </div>
         <div class="flex-wrap">
           ${pinnedPreview ? `<button class="btn btn-xs btn-primary" data-open-pinned-pdf="1">${icon('eye')} פתח PDF</button>` : ''}
@@ -2275,6 +2309,16 @@ function openCourseModal(existing = null) {
           ${COURSE_COLORS.map(col => `<button type="button" class="color-swatch ${col === chosenColor ? 'selected' : ''}" style="background:${col};" data-col="${col}"></button>`).join('')}
         </div>
       </div>
+      <div class="form-row cols-2">
+        <div class="field">
+          <label>תאריך מבחן מועד א׳</label>
+          <input class="input" type="date" name="examDate" value="${esc(existing?.examDate || '')}" />
+        </div>
+        <div class="field">
+          <label>תאריך מבחן מועד ב׳</label>
+          <input class="input" type="date" name="examDateB" value="${esc(existing?.examDateB || '')}" />
+        </div>
+      </div>
       <div class="field">
         <label>קישור PDF לדף נוסחאות נעוץ (אופציונלי — Drive / Notability Auto-Backup)</label>
         <input class="input ltr-input" name="pinnedFormulaUrl" value="${esc(existing?.pinnedFormulaUrl || '')}" placeholder="https://drive.google.com/file/d/..." />
@@ -2315,6 +2359,8 @@ function openCourseModal(existing = null) {
           credits: fd.get('credits') ? Number(fd.get('credits')) : '',
           color: chosenColor,
           pinnedFormulaUrl: fd.get('pinnedFormulaUrl').trim(),
+          examDate: fd.get('examDate') || '',
+          examDateB: fd.get('examDateB') || '',
           prereqCourseId: fd.get('prereqCourseId')
         });
         closeModal();
@@ -2835,6 +2881,7 @@ function openFormulaModal(course, existing = null, onDone = null) {
 }
 
 function openDrivePreviewModal(title, url) {
+  if (isBundledFormulaUrl(url)) { openBundledFormulaPdf(title, url); return; }
   const preview = buildDrivePreviewUrl(url);
   const href = safeUrl(url);
   if (!preview) {
