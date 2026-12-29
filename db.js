@@ -1,0 +1,873 @@
+// =====================================================
+// StudyTrack — Unified Data & Cloud Sync Layer
+// Local-first (localStorage + IndexedDB for media)
+// + Optional Firebase Auth & Firestore real-time sync
+// =====================================================
+
+const LOCAL_DATA_KEY = 'studytrack_data_v1';
+const LOCAL_FB_CONFIG_KEY = 'studytrack_firebase_config';
+const IDB_NAME = 'studytrack_media_db';
+const IDB_STORE = 'media';
+
+export const COLLECTIONS = [
+  'years',
+  'semesters',
+  'courses',
+  'assignments',
+  'lessons',
+  'resources',
+  'formulas'
+];
+
+export function uid(prefix = 'id') {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+// ---------- Date helper for realistic demo seed ----------
+function isoOffset(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function isoTimeOffset(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString();
+}
+
+export function createEmptyState() {
+  const yId = uid('yr');
+  const sId = uid('sem');
+  return {
+    isDemo: false,
+    prefs: { activeSemesterId: sId, theme: 'dark' },
+    years: [{ id: yId, name: "שנה ב'", order: 2, updatedAt: Date.now() }],
+    semesters: [{ id: sId, yearId: yId, name: "סמסטר ב'", order: 2, isArchived: false, updatedAt: Date.now() }],
+    courses: [],
+    assignments: [],
+    lessons: [],
+    resources: [],
+    formulas: []
+  };
+}
+
+export function createDemoState() {
+  const yA = 'yr_demo_1';
+  const yB = 'yr_demo_2';
+  const sPrev = 'sem_demo_2a';
+  const sNow = 'sem_demo_2b';
+
+  const cPhys1 = 'crs_demo_phys1';
+  const cPhys2 = 'crs_demo_phys2';
+  const cCalc2 = 'crs_demo_calc2';
+  const cOop = 'crs_demo_oop';
+
+  const lPhys4 = 'les_demo_p4';
+  const lPhys5 = 'les_demo_p5';
+
+  return {
+    isDemo: true,
+    prefs: {
+      activeSemesterId: sNow,
+      theme: localStorage.getItem('studytrack_theme') || 'dark'
+    },
+    years: [
+      { id: yA, name: "שנה א'", order: 1, updatedAt: Date.now() },
+      { id: yB, name: "שנה ב'", order: 2, updatedAt: Date.now() }
+    ],
+    semesters: [
+      { id: sPrev, yearId: yA, name: "סמסטר א'", order: 1, isArchived: true, updatedAt: Date.now() },
+      { id: sNow, yearId: yB, name: "סמסטר ב'", order: 2, isArchived: false, updatedAt: Date.now() }
+    ],
+    courses: [
+      {
+        id: cPhys1,
+        semesterId: sPrev,
+        name: 'פיזיקה 1 (מכניקה)',
+        code: '114071',
+        lecturer: 'דוגמה — ארכיון',
+        color: '#64748b',
+        credits: 4,
+        pinnedFormulaUrl: '',
+        prereqCourseId: '',
+        updatedAt: Date.now()
+      },
+      {
+        id: cPhys2,
+        semesterId: sNow,
+        name: 'פיזיקה 2 (חשמל ומגנטיות)',
+        code: '114075',
+        lecturer: 'ד"ר כהן',
+        color: '#6366f1',
+        credits: 4.5,
+        pinnedFormulaUrl: '',
+        prereqCourseId: cPhys1,
+        updatedAt: Date.now()
+      },
+      {
+        id: cCalc2,
+        semesterId: sNow,
+        name: 'חדו"א 2',
+        code: '104022',
+        lecturer: 'פרופ\' לוי',
+        color: '#0ea5e9',
+        credits: 5,
+        pinnedFormulaUrl: '',
+        prereqCourseId: '',
+        updatedAt: Date.now()
+      },
+      {
+        id: cOop,
+        semesterId: sNow,
+        name: 'תכנות מונחה עצמים',
+        code: '234124',
+        lecturer: 'גב\' רון',
+        color: '#10b981',
+        credits: 3.5,
+        pinnedFormulaUrl: '',
+        prereqCourseId: '',
+        updatedAt: Date.now()
+      }
+    ],
+    lessons: [
+      {
+        id: 'les_demo_p1', courseId: cPhys2, type: 'lecture', number: 1,
+        title: 'חוק קולון ושדה חשמלי', status: 'done',
+        timestampSec: 5120, totalSec: 5120, url: '', returnPoint: 'סיכמתי את כל הדוגמאות ב-Notability',
+        updatedAt: Date.now() - 86400000 * 12
+      },
+      {
+        id: lPhys4, courseId: cPhys2, type: 'lecture', number: 4,
+        title: 'חוק גאוס וסימטריה גלילית', status: 'in_progress',
+        timestampSec: 2535, totalSec: 5400, url: '', returnPoint: 'עצרתי בדוגמה של תיל אינסופי — להשלים את החישוב של השטף',
+        updatedAt: Date.now() - 86400000 * 2
+      },
+      {
+        id: lPhys5, courseId: cPhys2, type: 'tutorial', number: 4,
+        title: 'תרגול: פוטנציאל ואנרגיה אלקטרוסטטית', status: 'not_started',
+        timestampSec: 0, totalSec: 3600, url: '', returnPoint: '',
+        updatedAt: Date.now() - 86400000 * 9
+      },
+      {
+        id: 'les_demo_c1', courseId: cCalc2, type: 'lecture', number: 3,
+        title: 'נגזרות חלקיות וכלל השרשרת', status: 'in_progress',
+        timestampSec: 1620, totalSec: 5000, url: '', returnPoint: 'להבין מחדש את דוגמה 2 עם קואורדינטות פולריות',
+        updatedAt: Date.now() - 86400000 * 1
+      },
+      {
+        id: 'les_demo_o1', courseId: cOop, type: 'lecture', number: 2,
+        title: 'הורשה ופולימורפיזם', status: 'done',
+        timestampSec: 4500, totalSec: 4500, url: '', returnPoint: '',
+        updatedAt: Date.now() - 86400000 * 4
+      }
+    ],
+    assignments: [
+      {
+        id: 'asg_demo_p1', courseId: cPhys2, type: 'assignment', number: 1,
+        title: 'מטלה 1 — שדות ומטענים', status: 'submitted',
+        dueDate: isoOffset(-7), deferredDate: '', deferralStatus: 'none', deferralNote: '',
+        estMinutes: 60, returnPoint: 'הוגש במודל',
+        linkedLessonId: '', mediaId: '',
+        subQuestions: [
+          { label: '1', done: true }, { label: '2', done: true }, { label: '3', done: true }, { label: '4', done: true }
+        ],
+        updatedAt: Date.now() - 86400000 * 6
+      },
+      {
+        id: 'asg_demo_p2', courseId: cPhys2, type: 'assignment', number: 2,
+        title: 'מטלה 2 — חוק גאוס', status: 'stuck',
+        dueDate: isoOffset(1), deferredDate: isoOffset(6), deferralStatus: 'approved',
+        deferralNote: 'אושרה דחייה של 5 ימים עקב מילואים',
+        estMinutes: 45,
+        returnPoint: 'תקוע בשאלה 3ב׳ — לא ברור מה הרדיוס האפקטיבי בתוך הקליפה המוליכה',
+        linkedLessonId: lPhys4, mediaId: '',
+        subQuestions: [
+          { label: '1', done: true }, { label: '2', done: true }, { label: '3א', done: true }, { label: '3ב', done: false }, { label: '4', done: false }
+        ],
+        updatedAt: Date.now() - 86400000 * 1
+      },
+      {
+        id: 'asg_demo_p3', courseId: cPhys2, type: 'assignment', number: 3,
+        title: 'מטלה 3 — פוטנציאל חשמלי', status: 'not_started',
+        dueDate: isoOffset(9), deferredDate: '', deferralStatus: 'pending',
+        deferralNote: 'ממתין לאישור מתרגל',
+        estMinutes: 90,
+        returnPoint: '',
+        linkedLessonId: lPhys5, mediaId: '',
+        subQuestions: [
+          { label: '1', done: false }, { label: '2', done: false }, { label: '3', done: false }
+        ],
+        updatedAt: Date.now() - 86400000 * 9
+      },
+      {
+        id: 'asg_demo_c1', courseId: cCalc2, type: 'assignment', number: 4,
+        title: 'תרגיל בית 4 — גזירה חלקית', status: 'in_progress',
+        dueDate: isoOffset(3), deferredDate: '', deferralStatus: 'none', deferralNote: '',
+        estMinutes: 25,
+        returnPoint: 'סיימתי שאלות 1–2, נשאר רק אימות סימן במינוס בשאלה 3',
+        linkedLessonId: '', mediaId: '',
+        subQuestions: [
+          { label: '1', done: true }, { label: '2', done: true }, { label: '3', done: false }
+        ],
+        updatedAt: Date.now() - 86400000 * 1
+      },
+      {
+        id: 'asg_demo_o1', courseId: cOop, type: 'project', number: 1,
+        title: 'עבודה 1 — מערכת ניהול ספרייה', status: 'ready',
+        dueDate: isoOffset(5), deferredDate: '', deferralStatus: 'none', deferralNote: '',
+        estMinutes: 20,
+        returnPoint: 'הקוד עובר את כל הטסטים, צריך רק לארוז ל-ZIP ולהעלות',
+        linkedLessonId: '', mediaId: '',
+        subQuestions: [
+          { label: 'מימוש מחלקות', done: true }, { label: 'בדיקות יחידה', done: true }, { label: 'הגשה', done: false }
+        ],
+        updatedAt: Date.now() - 86400000 * 1
+      }
+    ],
+    resources: [
+      {
+        id: 'res_demo_1', courseId: cPhys2, type: 'note',
+        title: 'סיכום דוגמה — עקרון הסופרפוזיציה',
+        url: '',
+        content: '• השדה החשמלי הכולל שווה לסכום הווקטורי של השדות מכל המטענים.\n• בבעיות סימטריות (כדור, גליל, מישור) עדיף להשתמש בחוק גאוס במקום אינטגרל ישיר.\n• חשוב: בתוך מוליך בשיווי משקל אלקטרוסטטי השדה החשמלי תמיד אפס.',
+        targetCourseId: '',
+        updatedAt: Date.now()
+      },
+      {
+        id: 'res_demo_2', courseId: cPhys2, type: 'notability',
+        title: 'טיפ: חיבור מחברת Notability דרך Google Drive',
+        url: '',
+        content: 'הפעילו Auto-Backup ב-Notability ל-Google Drive כקובץ PDF. הדביקו כאן את קישור השיתוף של הקובץ ותוכלו לפתוח אותו בתצוגה מקדימה בתוך StudyTrack גם מהאייפון בשטח!',
+        targetCourseId: '',
+        updatedAt: Date.now()
+      },
+      {
+        id: 'res_demo_3', courseId: cPhys1, type: 'note',
+        title: 'סיכום מקדם — עבודה ואנרגיה (שנה א׳)',
+        url: '',
+        content: 'W = ∫ F · dr = ΔK. עבור כוח משמר מתקיים F = -∇U ושימור אנרגיה מכנית: K₁ + U₁ = K₂ + U₂.',
+        targetCourseId: '',
+        updatedAt: Date.now()
+      }
+    ],
+    formulas: [
+      {
+        id: 'frm_demo_1', courseId: cPhys2, category: 'אלקטרוסטטיקה',
+        title: 'חוק קולון',
+        latex: '\\vec{F} = \\frac{1}{4\\pi\\varepsilon_0} \\frac{q_1 q_2}{r^2} \\hat{r}',
+        variables: 'q₁, q₂ = מטענים (C) | r = מרחק (m) | ε₀ ≈ 8.85×10⁻¹² F/m',
+        updatedAt: Date.now()
+      },
+      {
+        id: 'frm_demo_2', courseId: cPhys2, category: 'אלקטרוסטטיקה',
+        title: 'חוק גאוס',
+        latex: '\\oint_{S} \\vec{E} \\cdot d\\vec{A} = \\frac{Q_{\\text{enc}}}{\\varepsilon_0}',
+        variables: 'E = שדה חשמלי | S = משטח גאוס סגור | Q_enc = מטען כלוא',
+        updatedAt: Date.now()
+      },
+      {
+        id: 'frm_demo_3', courseId: cPhys2, category: 'פוטנציאל',
+        title: 'קשר שדה–פוטנציאל',
+        latex: '\\vec{E} = -\\nabla V \\quad ; \\quad V_B - V_A = -\\int_A^B \\vec{E}\\cdot d\\vec{r}',
+        variables: 'V = פוטנציאל חשמלי (Volt)',
+        updatedAt: Date.now()
+      },
+      {
+        id: 'frm_demo_4', courseId: cPhys1, category: 'אנרגיה',
+        title: 'עבודה של כוח',
+        latex: 'W = \\int_{\\vec{r}_1}^{\\vec{r}_2} \\vec{F} \\cdot d\\vec{r} = \\Delta K',
+        variables: 'W = עבודה (J) | K = אנרגיה קינטית',
+        updatedAt: Date.now()
+      },
+      {
+        id: 'frm_demo_5', courseId: cCalc2, category: 'נגזרות חלקיות',
+        title: 'גרדיאנט',
+        latex: '\\nabla f(x,y,z) = \\left(\\frac{\\partial f}{\\partial x},\\; \\frac{\\partial f}{\\partial y},\\; \\frac{\\partial f}{\\partial z}\\right)',
+        variables: 'וקטור כיוון העלייה המקסימלית של f',
+        updatedAt: Date.now()
+      }
+    ]
+  };
+}
+
+// ---------- IndexedDB for Local Snapshot Images ----------
+function openMediaIDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPutMedia(id, dataUrl) {
+  try {
+    const db = await openMediaIDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put({ id, dataUrl, updatedAt: Date.now() });
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) { console.warn('IDB put failed', e); }
+}
+
+async function idbGetMedia(id) {
+  try {
+    const db = await openMediaIDB();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(id);
+      req.onsuccess = () => resolve(req.result?.dataUrl || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) { return null; }
+}
+
+async function idbDeleteMedia(id) {
+  try {
+    const db = await openMediaIDB();
+    await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(id);
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+  } catch (_) {}
+}
+
+async function idbGetAllMedia() {
+  try {
+    const db = await openMediaIDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    });
+  } catch (_) { return []; }
+}
+
+// ---------- Smart Firebase Config Parser ----------
+export function parseFirebaseConfig(input) {
+  if (!input) return null;
+  if (typeof input === 'object' && input.apiKey && input.projectId) return input;
+  const text = String(input).trim();
+  if (!text) return null;
+
+  // Try strict JSON first
+  try {
+    const obj = JSON.parse(text);
+    if (obj && obj.apiKey && obj.projectId) return obj;
+  } catch (_) {}
+
+  // Try extracting JS object literal keys (handles `const firebaseConfig = { apiKey: "..." };`)
+  const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'measurementId'];
+  const extracted = {};
+  for (const k of keys) {
+    const re = new RegExp(`["']?${k}["']?\\s*:\\s*["'\`]([^"'\`]+)["'\`]`);
+    const m = text.match(re);
+    if (m) extracted[k] = m[1].trim();
+  }
+  if (extracted.apiKey && extracted.projectId) return extracted;
+  return null;
+}
+
+export function getSavedFirebaseConfig() {
+  try {
+    const stored = localStorage.getItem(LOCAL_FB_CONFIG_KEY);
+    if (stored) {
+      const parsed = parseFirebaseConfig(stored);
+      if (parsed) return parsed;
+    }
+  } catch (_) {}
+  if (window.STUDYTRACK_FIREBASE_CONFIG && window.STUDYTRACK_FIREBASE_CONFIG.apiKey) {
+    return window.STUDYTRACK_FIREBASE_CONFIG;
+  }
+  return null;
+}
+
+export function saveFirebaseConfigLocal(cfg) {
+  if (!cfg) {
+    localStorage.removeItem(LOCAL_FB_CONFIG_KEY);
+    return;
+  }
+  localStorage.setItem(LOCAL_FB_CONFIG_KEY, JSON.stringify(cfg));
+}
+
+// ---------- Main Store Singleton ----------
+class DataStore {
+  constructor() {
+    this.state = this.loadLocal();
+    this.listeners = new Set();
+    this.statusListeners = new Set();
+
+    // Cloud state
+    this.fb = null; // loaded Firebase SDK modules
+    this.fbApp = null;
+    this.auth = null;
+    this.db = null;
+    this.user = null;
+    this.unsubs = [];
+    this.syncStatus = 'offline'; // 'offline' | 'syncing' | 'online' | 'error'
+    this.syncMessage = 'מצב מקומי';
+    this.onCloudPrompt = null; // callback when signed in to empty cloud with local data
+  }
+
+  loadLocal() {
+    try {
+      const raw = localStorage.getItem(LOCAL_DATA_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.years) && Array.isArray(parsed.semesters)) {
+          return this.normalizeState(parsed);
+        }
+      }
+    } catch (e) { console.warn('Failed reading local state', e); }
+    const demo = createDemoState();
+    this.persistLocal(demo);
+    return demo;
+  }
+
+  normalizeState(s) {
+    const out = {
+      isDemo: Boolean(s.isDemo),
+      prefs: s.prefs || { activeSemesterId: '', theme: 'dark' },
+      years: Array.isArray(s.years) ? s.years : [],
+      semesters: Array.isArray(s.semesters) ? s.semesters : [],
+      courses: Array.isArray(s.courses) ? s.courses : [],
+      assignments: Array.isArray(s.assignments) ? s.assignments : [],
+      lessons: Array.isArray(s.lessons) ? s.lessons : [],
+      resources: Array.isArray(s.resources) ? s.resources : [],
+      formulas: Array.isArray(s.formulas) ? s.formulas : []
+    };
+    if (!out.prefs.activeSemesterId && out.semesters.length > 0) {
+      const active = out.semesters.find(x => !x.isArchived) || out.semesters[out.semesters.length - 1];
+      out.prefs.activeSemesterId = active.id;
+    }
+    return out;
+  }
+
+  persistLocal(state = this.state) {
+    try {
+      localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.warn('LocalStorage persist failed', e);
+    }
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  subscribeStatus(fn) {
+    this.statusListeners.add(fn);
+    return () => this.statusListeners.delete(fn);
+  }
+
+  emit() {
+    this.persistLocal();
+    for (const fn of this.listeners) fn(this.state);
+  }
+
+  setStatus(status, message) {
+    this.syncStatus = status;
+    this.syncMessage = message;
+    for (const fn of this.statusListeners) fn({ status, message, user: this.user });
+  }
+
+  // ---------- CRUD helpers (Local + Firestore automatic sync) ----------
+  async upsert(col, item) {
+    if (!COLLECTIONS.includes(col)) throw new Error(`Unknown collection: ${col}`);
+    const obj = { ...item, id: item.id || uid(col.slice(0, 3)), updatedAt: Date.now() };
+    const list = this.state[col];
+    const idx = list.findIndex(x => x.id === obj.id);
+    if (idx >= 0) list[idx] = obj;
+    else list.push(obj);
+    this.emit();
+
+    if (this.user && this.db && this.fb) {
+      try {
+        this.setStatus('syncing', 'מסנכרן...');
+        await this.fb.setDoc(this.fb.doc(this.db, 'users', this.user.uid, col, obj.id), obj);
+        this.setStatus('online', 'מסונכרן לענן');
+      } catch (err) {
+        console.error('Firestore upsert error:', err);
+        this.setStatus('error', 'שגיאת סנכרון');
+      }
+    }
+    return obj;
+  }
+
+  async upsertMany(col, items) {
+    const saved = [];
+    for (const item of items) {
+      saved.push({ ...item, id: item.id || uid(col.slice(0, 3)), updatedAt: Date.now() });
+    }
+    const list = this.state[col];
+    for (const obj of saved) {
+      const idx = list.findIndex(x => x.id === obj.id);
+      if (idx >= 0) list[idx] = obj;
+      else list.push(obj);
+    }
+    this.emit();
+
+    if (this.user && this.db && this.fb) {
+      try {
+        this.setStatus('syncing', 'מסנכרן...');
+        const batch = this.fb.writeBatch(this.db);
+        for (const obj of saved) {
+          batch.set(this.fb.doc(this.db, 'users', this.user.uid, col, obj.id), obj);
+        }
+        await batch.commit();
+        this.setStatus('online', 'מסונכרן לענן');
+      } catch (err) {
+        console.error('Firestore batch error:', err);
+        this.setStatus('error', 'שגיאת סנכרון');
+      }
+    }
+    return saved;
+  }
+
+  async remove(col, id) {
+    this.state[col] = this.state[col].filter(x => x.id !== id);
+    this.emit();
+
+    if (this.user && this.db && this.fb) {
+      try {
+        await this.fb.deleteDoc(this.fb.doc(this.db, 'users', this.user.uid, col, id));
+      } catch (err) {
+        console.error('Firestore delete error:', err);
+      }
+    }
+  }
+
+  async updatePrefs(patch) {
+    this.state.prefs = { ...this.state.prefs, ...patch };
+    if (patch.theme) localStorage.setItem('studytrack_theme', patch.theme);
+    this.emit();
+    if (this.user && this.db && this.fb) {
+      try {
+        await this.fb.setDoc(this.fb.doc(this.db, 'users', this.user.uid, 'meta', 'prefs'), this.state.prefs, { merge: true });
+      } catch (_) {}
+    }
+  }
+
+  // ---------- Media (compressed snapshots: IDB + optional Firestore doc) ----------
+  async saveMedia(dataUrl, existingId = null) {
+    const id = existingId || uid('med');
+    await idbPutMedia(id, dataUrl);
+    if (this.user && this.db && this.fb) {
+      try {
+        await this.fb.setDoc(this.fb.doc(this.db, 'users', this.user.uid, 'media', id), {
+          id, dataUrl, updatedAt: Date.now()
+        });
+      } catch (err) {
+        console.warn('Firestore media upload failed (kept locally)', err);
+      }
+    }
+    return id;
+  }
+
+  async getMedia(id) {
+    if (!id) return null;
+    const local = await idbGetMedia(id);
+    if (local) return local;
+    if (this.user && this.db && this.fb) {
+      try {
+        const snap = await this.fb.getDoc(this.fb.doc(this.db, 'users', this.user.uid, 'media', id));
+        if (snap.exists() && snap.data().dataUrl) {
+          await idbPutMedia(id, snap.data().dataUrl);
+          return snap.data().dataUrl;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  async deleteMedia(id) {
+    if (!id) return;
+    await idbDeleteMedia(id);
+    if (this.user && this.db && this.fb) {
+      try {
+        await this.fb.deleteDoc(this.fb.doc(this.db, 'users', this.user.uid, 'media', id));
+      } catch (_) {}
+    }
+  }
+
+  // ---------- Wipe Demo / Replace Full State ----------
+  async replaceAllState(newState, syncToCloud = true) {
+    const oldState = this.state;
+    this.state = this.normalizeState(newState);
+    this.emit();
+
+    if (syncToCloud && this.user && this.db && this.fb) {
+      await this.pushFullStateToCloud(this.state, oldState);
+    }
+  }
+
+  async clearDemoData() {
+    const empty = createEmptyState();
+    empty.prefs.theme = this.state.prefs.theme || 'dark';
+    await this.replaceAllState(empty, true);
+  }
+
+  async pushFullStateToCloud(stateObj = this.state, oldStateForCleanup = null) {
+    if (!this.user || !this.db || !this.fb) return;
+    this.setStatus('syncing', 'מעלה נתונים לענן...');
+    try {
+      const ops = [];
+      for (const col of COLLECTIONS) {
+        if (oldStateForCleanup && Array.isArray(oldStateForCleanup[col])) {
+          const newIds = new Set((stateObj[col] || []).map(x => x.id));
+          for (const oldItem of oldStateForCleanup[col]) {
+            if (!newIds.has(oldItem.id)) {
+              ops.push({ type: 'del', ref: this.fb.doc(this.db, 'users', this.user.uid, col, oldItem.id) });
+            }
+          }
+        }
+        for (const item of stateObj[col] || []) {
+          ops.push({ type: 'set', ref: this.fb.doc(this.db, 'users', this.user.uid, col, item.id), data: item });
+        }
+      }
+      ops.push({
+        type: 'set',
+        ref: this.fb.doc(this.db, 'users', this.user.uid, 'meta', 'prefs'),
+        data: { ...stateObj.prefs, isDemo: Boolean(stateObj.isDemo) }
+      });
+
+      // Firestore batches limited to 500 ops
+      for (let i = 0; i < ops.length; i += 400) {
+        const batch = this.fb.writeBatch(this.db);
+        for (const op of ops.slice(i, i + 400)) {
+          if (op.type === 'del') batch.delete(op.ref);
+          else batch.set(op.ref, op.data);
+        }
+        await batch.commit();
+      }
+      this.setStatus('online', 'מסונכרן לענן');
+    } catch (err) {
+      console.error('pushFullStateToCloud failed', err);
+      this.setStatus('error', 'שגיאה בהעלאה לענן');
+      throw err;
+    }
+  }
+
+  // ---------- JSON Backup Export / Import ----------
+  async exportBackupJSON(includeMedia = false) {
+    const payload = {
+      app: 'StudyTrack',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      data: this.state
+    };
+    if (includeMedia) {
+      payload.media = await idbGetAllMedia();
+    }
+    return JSON.stringify(payload, null, 2);
+  }
+
+  async importBackupJSON(rawText) {
+    const parsed = JSON.parse(rawText);
+    const data = parsed.data || parsed;
+    if (!data || !Array.isArray(data.years) || !Array.isArray(data.semesters) || !Array.isArray(data.courses)) {
+      throw new Error('קובץ הגיבוי לא תקין או לא שייך ל-StudyTrack');
+    }
+    if (Array.isArray(parsed.media)) {
+      for (const m of parsed.media) {
+        if (m.id && m.dataUrl) await this.saveMedia(m.dataUrl, m.id);
+      }
+    }
+    data.isDemo = false;
+    await this.replaceAllState(data, true);
+  }
+
+  // ---------- Firebase Lazy Loader & Real-Time Sync ----------
+  async initFirebase(configOverride = null) {
+    const cfg = configOverride || getSavedFirebaseConfig();
+    if (!cfg) {
+      this.setStatus('offline', 'מצב מקומי');
+      return { ok: false, reason: 'no_config' };
+    }
+
+    try {
+      this.setStatus('syncing', 'מתחבר ל-Firebase...');
+      const FB_VER = '10.12.2';
+      const [appMod, authMod, fsMod] = await Promise.all([
+        import(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-app.js`),
+        import(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-auth.js`),
+        import(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-firestore.js`)
+      ]);
+
+      this.fb = { ...appMod, ...authMod, ...fsMod };
+      const existing = appMod.getApps();
+      this.fbApp = existing.length ? existing[0] : appMod.initializeApp(cfg);
+      this.auth = authMod.getAuth(this.fbApp);
+
+      if (!this.db) {
+        try {
+          this.db = fsMod.initializeFirestore(this.fbApp, {
+            localCache: fsMod.persistentLocalCache({
+              tabManager: fsMod.persistentMultipleTabManager()
+            })
+          });
+        } catch (_) {
+          this.db = fsMod.getFirestore(this.fbApp);
+        }
+      }
+
+      if (this._authUnsub) this._authUnsub();
+      this._authUnsub = authMod.onAuthStateChanged(this.auth, async (user) => {
+        this.detachSnapshots();
+        this.user = user;
+        if (user) {
+          this.setStatus('syncing', 'טוען נתוני ענן...');
+          await this.attachUserCloud(user);
+        } else {
+          this.setStatus('offline', 'לא מחובר לענן');
+        }
+      });
+
+      return { ok: true };
+    } catch (err) {
+      console.error('Firebase init failed:', err);
+      this.setStatus('error', 'שגיאת חיבור Firebase');
+      return { ok: false, reason: err.message };
+    }
+  }
+
+  detachSnapshots() {
+    for (const u of this.unsubs) {
+      try { u(); } catch (_) {}
+    }
+    this.unsubs = [];
+  }
+
+  async attachUserCloud(user) {
+    try {
+      // Initial check: is cloud completely empty while local has real data?
+      const yearsSnap = await this.fb.getDocs(this.fb.collection(this.db, 'users', user.uid, 'years'));
+      const cloudEmpty = yearsSnap.empty;
+
+      if (cloudEmpty && this.state.years.length > 0) {
+        if (this.onCloudPrompt) {
+          const uploadLocal = await this.onCloudPrompt(this.state.isDemo);
+          if (uploadLocal) {
+            await this.pushFullStateToCloud(this.state);
+          } else {
+            const clean = createEmptyState();
+            await this.pushFullStateToCloud(clean);
+          }
+        } else {
+          await this.pushFullStateToCloud(this.state);
+        }
+      }
+
+      // Attach live listeners for every collection
+      for (const col of COLLECTIONS) {
+        const ref = this.fb.collection(this.db, 'users', user.uid, col);
+        const unsub = this.fb.onSnapshot(ref, (snap) => {
+          const arr = [];
+          snap.forEach((docSnap) => arr.push({ ...docSnap.data(), id: docSnap.id }));
+          this.state[col] = arr;
+          this.emit();
+          this.setStatus('online', 'מסונכרן לענן');
+        }, (err) => {
+          console.error(`Snapshot error (${col}):`, err);
+          if (err.code === 'permission-denied') {
+            this.setStatus('error', 'בדקו חוקי אבטחה ב-Firestore');
+          } else {
+            this.setStatus('error', 'ניתוק זמני מהענן');
+          }
+        });
+        this.unsubs.push(unsub);
+      }
+
+      // Prefs listener
+      const prefsRef = this.fb.doc(this.db, 'users', user.uid, 'meta', 'prefs');
+      this.unsubs.push(this.fb.onSnapshot(prefsRef, (docSnap) => {
+        if (docSnap.exists()) {
+          const d = docSnap.data();
+          this.state.prefs = { ...this.state.prefs, ...d };
+          if (typeof d.isDemo === 'boolean') this.state.isDemo = d.isDemo;
+          this.emit();
+        }
+      }, () => {}));
+
+      this.setStatus('online', 'מסונכרן לענן');
+    } catch (err) {
+      console.error('attachUserCloud failed', err);
+      this.setStatus('error', err.code === 'permission-denied' ? 'חסרה הרשאה ב-Firestore' : 'שגיאת טעינה מהענן');
+    }
+  }
+
+  async signInEmail(email, password) {
+    if (!this.auth) throw new Error('Firebase לא מוגדר');
+    return await this.fb.signInWithEmailAndPassword(this.auth, email, password);
+  }
+
+  async signUpEmail(email, password) {
+    if (!this.auth) throw new Error('Firebase לא מוגדר');
+    return await this.fb.createUserWithEmailAndPassword(this.auth, email, password);
+  }
+
+  async resetPassword(email) {
+    if (!this.auth) throw new Error('Firebase לא מוגדר');
+    return await this.fb.sendPasswordResetEmail(this.auth, email);
+  }
+
+  async signInGoogle() {
+    if (!this.auth) throw new Error('Firebase לא מוגדר');
+    const provider = new this.fb.GoogleAuthProvider();
+    return await this.fb.signInWithPopup(this.auth, provider);
+  }
+
+  async signOutCloud() {
+    if (!this.auth) return;
+    this.detachSnapshots();
+    await this.fb.signOut(this.auth);
+    this.user = null;
+    this.setStatus('offline', 'התנתקת מהענן');
+  }
+}
+
+export const store = new DataStore();
+
+// Image compression helper (for snapshots & AI photos)
+export function compressImageFile(file, maxDim = 960, quality = 0.68) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.round((height / width) * maxDim);
+            width = maxDim;
+          } else {
+            width = Math.round((width / height) * maxDim);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = reject;
+      img.src = reader.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}

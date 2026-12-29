@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>StudyTrack — מעקב לימודים</title>
+  <meta name="description" content="מעקב לימודים חכם לסטודנטים: מטלות, שיעורים, סיכומים, קישורי Notability/Drive ודף נוסחאות." />
+
+  <!-- PWA & iOS Home Screen -->
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#0b1120" id="theme-color-meta" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="StudyTrack" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+
+  <!-- Google Font: Heebo -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- KaTeX for Formula Sheet LaTeX rendering -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="./firebase-config.js"></script>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Desktop / iPad Side Rail (RTL: Right side) -->
+    <aside class="sidebar" id="sidebar" aria-label="ניווט ראשי">
+      <div class="brand">
+        <img src="./icons/icon.svg" alt="StudyTrack" class="brand-logo" />
+        <div class="brand-text">
+          <div class="brand-title">StudyTrack</div>
+          <div class="brand-sub">מעקב לימודים חכם</div>
+        </div>
+      </div>
+
+      <button class="semester-switcher-btn" id="sidebar-semester-btn" title="החלף שנה / סמסטר">
+        <span class="sem-dot"></span>
+        <span class="sem-label" id="sidebar-semester-label">שנה ב' · סמסטר ב'</span>
+        <span class="sem-chevron" data-icon="chevronDown"></span>
+      </button>
+
+      <nav class="side-nav" id="side-nav">
+        <button class="nav-item active" data-view="home">
+          <span class="nav-icon" data-icon="home"></span>
+          <span>עכשיו</span>
+        </button>
+        <button class="nav-item" data-view="courses">
+          <span class="nav-icon" data-icon="book"></span>
+          <span>קורסים</span>
+        </button>
+        <button class="nav-item" data-view="stuck">
+          <span class="nav-icon" data-icon="alert"></span>
+          <span>תקועים</span>
+          <span class="nav-badge" id="side-stuck-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="ai">
+          <span class="nav-icon" data-icon="sparkle"></span>
+          <span>עוזר AI</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <span class="nav-icon" data-icon="settings"></span>
+          <span>הגדרות וענן</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sync-pill" id="sidebar-sync-pill" role="button" tabindex="0">
+          <span class="sync-dot offline" id="sidebar-sync-dot"></span>
+          <span id="sidebar-sync-text">מצב מקומי</span>
+        </div>
+        <button class="icon-btn" id="theme-toggle-side" title="החלף מצב תאורה" aria-label="החלף מצב תאורה">
+          <span data-icon="sun"></span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-column">
+      <!-- Top Bar (Mobile sticky header + Context bar on desktop) -->
+      <header class="topbar" id="topbar">
+        <div class="topbar-start">
+          <button class="icon-btn back-btn" id="topbar-back" hidden aria-label="חזור">
+            <span data-icon="arrowRight"></span>
+          </button>
+          <div class="topbar-titles">
+            <h1 id="topbar-title">StudyTrack</h1>
+            <button class="topbar-sub-btn" id="topbar-semester-btn">
+              <span id="topbar-subtitle">שנה ב' · סמסטר ב'</span>
+              <span class="inline-icon" data-icon="chevronDown"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <button class="sync-pill compact" id="topbar-sync-pill" title="מצב סנכרון Firebase">
+            <span class="sync-dot offline" id="topbar-sync-dot"></span>
+            <span id="topbar-sync-text" class="hide-xs">מקומי</span>
+          </button>
+          <button class="icon-btn" id="topbar-search-btn" title="חיפוש מהיר" aria-label="חיפוש מהיר">
+            <span data-icon="search"></span>
+          </button>
+          <button class="icon-btn mobile-only" id="theme-toggle-top" title="מצב תאורה" aria-label="מצב תאורה">
+            <span data-icon="sun"></span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable View Container -->
+      <main class="content-area" id="main-content" tabindex="-1">
+        <!-- Rendered dynamically by app.js -->
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="bottom-nav" id="bottom-nav" aria-label="ניווט תחתון">
+      <button class="bnav-item active" data-view="home">
+        <span class="bnav-icon" data-icon="home"></span>
+        <span>עכשיו</span>
+      </button>
+      <button class="bnav-item" data-view="courses">
+        <span class="bnav-icon" data-icon="book"></span>
+        <span>קורסים</span>
+      </button>
+      <button class="bnav-item" data-view="stuck">
+        <span class="bnav-icon" data-icon="alert"></span>
+        <span>תקועים</span>
+        <span class="bnav-badge" id="bottom-stuck-badge" hidden>0</span>
+      </button>
+      <button class="bnav-item" data-view="ai">
+        <span class="bnav-icon" data-icon="sparkle"></span>
+        <span>AI</span>
+      </button>
+      <button class="bnav-item" data-view="settings">
+        <span class="bnav-icon" data-icon="settings"></span>
+        <span>הגדרות</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Floating Formula Sheet Button (visible only inside a course view) -->
+  <button class="fab-formula" id="fab-formula" hidden title="דף נוסחאות מהיר">
+    <span data-icon="sigma"></span>
+    <span>נוסחאות</span>
+  </button>
+
+  <!-- Modal / Bottom-Sheet Host -->
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <div class="modal-sheet" id="modal-sheet" role="dialog" aria-modal="true">
+      <div class="modal-handle" aria-hidden="true"></div>
+      <div class="modal-header">
+        <h2 id="modal-title"></h2>
+        <button class="icon-btn" id="modal-close" aria-label="סגור">
+          <span data-icon="close"></span>
+        </button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Host -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <!-- Hidden generic file inputs handled via JS -->
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
