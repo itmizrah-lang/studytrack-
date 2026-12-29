@@ -274,6 +274,94 @@ export function seedDriveSummaries(state) {
   return { state, changed: true };
 }
 
+
+// ---------- Notability exercises seed (additive, one-time) ----------
+// Adds the owner's solved Notability exercises (from his Notability
+// auto-backup to Google Drive; chemistry excluded per his request) as
+// submitted assignments linked to the solution PDF in Drive. Runs once
+// per data set (prefs.seededNotabilityExercisesV1): only adds missing
+// items, never overwrites or deletes existing assignments, and deleting
+// a seeded exercise afterwards will not bring it back.
+const NOTABILITY_EXERCISE_COURSES = [
+  { course: 'הנדסת חשמל 2', code: '130521', matchName: n => n.includes('הנדסתחשמל') },
+  // Must not cross-match סדנא במבנה המחשב: require מבוא and exclude סדנא.
+  { course: 'מבוא למבנה המחשב', code: '130311',
+    matchName: n => n.includes('מבואלמבנההמחשב') && !n.includes('סדנא') },
+  { course: 'פונקציות מרוכבות', code: '120511', matchName: n => n.includes('מרוכבות') },
+  { course: 'פיזיקה ג', code: '141040', matchName: n => /פיזיקה(ג|3)/.test(n) }
+];
+
+// [course, title, number, Drive file id]
+const NOTABILITY_EXERCISES = [
+  ["הנדסת חשמל 2", "תרגיל 1", 1, "1qoHtFnDf7KKaxoZ6mRnIC04_RShJ_lSW"],
+  ["הנדסת חשמל 2", "תרגיל 2", 2, "1O3Wja2sJnQ9CTjp0POZsyDULA8dgXU9T"],
+  ["הנדסת חשמל 2", "תרגיל 3", 3, "1q72jjmI9OFdHUb00lLsMcjUbyQ51VQS1"],
+  ["הנדסת חשמל 2", "תרגיל 4", 4, "1EIiwocT71BFdS7_H5WKLnr6bZMOe6TaT"],
+  ["הנדסת חשמל 2", "תרגיל 5", 5, "1q04y3LL50pxgq75xmF_h9G-jZ4nmwqm7"],
+  ["הנדסת חשמל 2", "תרגיל 6", 6, "1XMgpe6S-qKpDg8vDC36Z1l7rKLWb6CrN"],
+  ["הנדסת חשמל 2", "תרגיל 7", 7, "1WRVYJZyfPtHVX3LYv43lEDibQcQ7ysQK"],
+  ["הנדסת חשמל 2", "תרגיל 8", 8, "17UYMqB8YC4NS6_6S4xQfA5_gfMbqeeKV"],
+  ["הנדסת חשמל 2", "תרגיל 9", 9, "1KuDwZjl9xp4sg5O_VYQqCuy3se7WUsop"],
+  ["הנדסת חשמל 2", "תרגיל 10", 10, "1T1BzTdGY1lfJmxQDaTvwsBN126XoNxcU"],
+  ["מבוא למבנה המחשב", "תרגיל 1", 1, "11BmoCZnRR5wUkNqoR1LbhNBpCBLV-eYp"],
+  ["מבוא למבנה המחשב", "תרגיל 2", 2, "1VWuy4CX3kn7PLmsXWs1dFOhj8eIaQJze"],
+  ["מבוא למבנה המחשב", "תרגיל 3", 3, "1Qgwr6gJ-mERBCUxiXrg6uuv2CppGyt_t"],
+  ["מבוא למבנה המחשב", "תרגיל 4", 4, "1G3QH8jn4RzsKeK-zqLPoadQ6mjZPeAM5"],
+  ["מבוא למבנה המחשב", "תרגיל 5", 5, "1bhy9Yqk57NClFx-fllt-IoTyDv4_GCp7"],
+  ["מבוא למבנה המחשב", "תרגיל בית 6", 6, "1J2_1VIfWsU4D0HJKyJRHGRDFvVQDCjX5"],
+  ["פונקציות מרוכבות", "תרגיל 1", 1, "1ddeDWH6mUlhtw47THirvkS4tFfKZ9ETB"],
+  ["פונקציות מרוכבות", "תרגיל 2", 2, "1m_YNgNHu7Gh7knX8tDsYvuVWo0eoSn4E"],
+  ["פונקציות מרוכבות", "תרגיל 3", 3, "138m6__n4JULMNLy7v9U-hEw0rCZw-zEx"],
+  ["פונקציות מרוכבות", "תרגיל 4", 4, "1OWrvIjLVpiSPLx59OkL3HnPZGLKUjVIF"],
+  ["פונקציות מרוכבות", "תרגיל 5", 5, "1i6W-Hp5hdmBJ5emPOr287U56zlraj7Xe"],
+  ["פיזיקה ג", "תרגיל 1", 1, "1KTZJVQkVvVxqs8Vj731CbutvSWgKy5WW"],
+  ["פיזיקה ג", "תרגיל 2", 2, "1RTkFEqTZig64coL7QKeY2LktCbukjMCj"],
+  ["פיזיקה ג", "תרגיל 3", 3, "15knDvHHVshxP2XfVh0vozWxVhcnuJsxW"],
+  ["פיזיקה ג", "תרגיל 4", 4, "1ae9RygJW6r727Js0G_2KLC_eUgoAoa-i"],
+  ["פיזיקה ג", "תרגיל 5", 5, "1YMly76rmd_JvWK3dBSeTg4vSocVGcnKj"],
+  ["פיזיקה ג", "תרגיל 6", 6, "1-0l0lHFvnpL8lMt8Im88LKVQ8hZmdfNS"],
+  ["פיזיקה ג", "תרגיל 7", 7, "1HibX05omwU0jprZe6psCPGwOC4X1sR7F"],
+  ["פיזיקה ג", "תרגיל 8", 8, "1-pY9c4_ySfw6GpAkwnitPtoGQ0SVFFIn"]
+];
+
+export function seedNotabilityExercises(state) {
+  if (!state || typeof state !== 'object') return { state, changed: false };
+  state.prefs = state.prefs || {};
+  if (state.prefs.seededNotabilityExercisesV1) return { state, changed: false };
+  state.courses = Array.isArray(state.courses) ? state.courses : [];
+  state.assignments = Array.isArray(state.assignments) ? state.assignments : [];
+
+  const courseByName = {};
+  for (const spec of NOTABILITY_EXERCISE_COURSES) {
+    courseByName[spec.course] =
+      state.courses.find(c => String(c.code || '').trim() === spec.code) ||
+      state.courses.find(c => spec.matchName(normalizeCourseName(c.name))) ||
+      null;
+  }
+
+  const existingIds = new Set(state.assignments.map(a => a.id));
+  const existingUrls = new Set(state.assignments.map(a => String(a.url || '')));
+  for (const [courseName, title, number, fileId] of NOTABILITY_EXERCISES) {
+    const course = courseByName[courseName];
+    if (!course) continue; // course missing: skip rather than misfile
+    const id = `asg_drive_${fileId}`;
+    const url = `https://drive.google.com/file/d/${fileId}/view`;
+    if (existingIds.has(id) || existingUrls.has(url)) continue;
+    state.assignments.push({
+      id, courseId: course.id, title, number,
+      type: 'assignment', status: 'submitted', url,
+      dueDate: '', deferredDate: '', estMinutes: 45,
+      subQuestions: [], returnPoint: '', deferralStatus: 'none',
+      deferralNote: '', linkedLessonId: '', mediaId: '',
+      updatedAt: Date.now()
+    });
+    existingIds.add(id);
+    existingUrls.add(url);
+  }
+  state.prefs.seededNotabilityExercisesV1 = true;
+  return { state, changed: true };
+}
+
 export function createEmptyState() {
   const yId = uid('yr');
   const sId = uid('sem');
@@ -694,6 +782,7 @@ class DataStore {
     // seeds the loaded cloud state in attachUserCloud and pushes it, so
     // Firestore listeners cannot wipe the seeded summaries).
     seedDriveSummaries(out);
+    seedNotabilityExercises(out);
     if (!out.prefs.activeSemesterId && out.semesters.length > 0) {
       const active = out.semesters.find(x => !x.isArchived) || out.semesters[out.semesters.length - 1];
       out.prefs.activeSemesterId = active.id;
@@ -1048,6 +1137,12 @@ class DataStore {
         // deliberately deleted summaries stay deleted.
         if (!cloudState.prefs.seededDriveSummariesV1) {
           seedDriveSummaries(cloudState);
+          cloudChanged = true;
+        }
+        // One-time Notability exercises seed on the cloud state, same
+        // pattern: pushed BEFORE listeners so they cannot wipe it.
+        if (!cloudState.prefs.seededNotabilityExercisesV1) {
+          seedNotabilityExercises(cloudState);
           cloudChanged = true;
         }
         if (cloudChanged) {

@@ -1147,6 +1147,13 @@ function renderAssignmentsTab(container, course) {
     };
   });
 
+  container.querySelectorAll('[data-preview-asg]').forEach(btn => {
+    btn.onclick = () => {
+      const a = store.state.assignments.find(x => x.id === btn.getAttribute('data-preview-asg'));
+      if (a && a.url) openDrivePreviewModal(`${a.title} — ${course.name}`, a.url);
+    };
+  });
+
   container.querySelectorAll('[data-jump-lesson]').forEach(btn => {
     btn.onclick = () => {
       ui.courseTab = 'lessons';
@@ -1220,6 +1227,8 @@ function renderAssignmentCard(a, course) {
       ${a.mediaId ? `<img class="snapshot-thumb" data-media-id="${esc(a.mediaId)}" data-zoom-media="1" alt="צילום מטלה" hidden />` : ''}
 
       <div class="item-actions">
+        ${a.url && buildDrivePreviewUrl(a.url) ? `<button class="btn btn-xs btn-primary" data-preview-asg="${esc(a.id)}">${icon('eye')} פתח פתרון (Drive)</button>` : ''}
+        ${a.url && safeUrl(a.url) && !buildDrivePreviewUrl(a.url) ? `<a class="btn btn-xs btn-primary" href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener noreferrer">${icon('external')} פתח פתרון (Drive)</a>` : ''}
         <button class="btn btn-xs btn-accent" data-ai-asg="${esc(a.id)}">${icon('sparkle')} רמז AI</button>
         <button class="btn btn-xs btn-whatsapp" data-wa-asg="${esc(a.id)}">${icon('share')} וואטסאפ</button>
         <button class="btn btn-xs" data-edit-asg="${esc(a.id)}">${icon('edit')} ערוך</button>
@@ -2577,6 +2586,11 @@ function openAssignmentModal(course, existing = null) {
       </div>
 
       <div class="field">
+        <label>קישור לפתרון (Drive / Notability — אופציונלי)</label>
+        <input class="input ltr-input" name="url" value="${esc(existing?.url || '')}" placeholder="https://drive.google.com/file/d/..." />
+      </div>
+
+      <div class="field">
         <label>${icon('camera')} צילום "איפה נתקעתי" (דף / לוח / מסך)</label>
         <input class="input" type="file" accept="image/*" id="asg-photo-input" style="padding:7px;" />
         <div id="asg-photo-status" class="small muted">
@@ -2643,6 +2657,7 @@ function openAssignmentModal(course, existing = null) {
           returnPoint: fd.get('returnPoint').trim(),
           subQuestions,
           linkedLessonId: fd.get('linkedLessonId'),
+          url: fd.get('url').trim(),
           mediaId
         });
         closeModal();
