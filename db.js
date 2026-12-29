@@ -65,10 +65,10 @@ function normalizeCourseName(name) {
   return String(name || '').replace(/[\s"'׳״_-]/g, '');
 }
 
-export function ensureYear2SemesterA(state) {
+export function ensureYear2SemesterA(state, force = false) {
   if (!state || typeof state !== 'object') return state;
   state.prefs = state.prefs || {};
-  if (state.prefs.seededYear2SemesterA) return state;
+  if (state.prefs.seededYear2SemesterA && !force) return state;
   state.years = Array.isArray(state.years) ? state.years : [];
   state.semesters = Array.isArray(state.semesters) ? state.semesters : [];
   state.courses = Array.isArray(state.courses) ? state.courses : [];
@@ -106,7 +106,37 @@ export function ensureYear2SemesterA(state) {
     }
   }
   state.prefs.seededYear2SemesterA = true;
+  state.prefs.seededYear2SemesterA_v2 = true;
   return state;
+}
+
+
+// True when the state contains any of the owner's seeded real courses.
+export function hasSeededYear2Courses(state) {
+  if (!state || !Array.isArray(state.courses)) return false;
+  const ids = new Set(YEAR2_SEMESTER_A_COURSES.map(c => c.id));
+  const codes = new Set(YEAR2_SEMESTER_A_COURSES.map(c => c.code));
+  return state.courses.some(c => ids.has(c.id) || codes.has(String(c.code || '').trim()));
+}
+
+// One-time recovery (v2): a first cloud sign-in could wipe the seeded
+// courses when local state still carried isDemo=true — the empty cloud
+// state overwrote local collections while prefs.seededYear2SemesterA
+// stayed true, so the seed never re-ran. If the v2 flag is missing,
+// re-add any missing seeded courses and point the active semester at
+// semester A when the current one has no courses. Runs once: the v2
+// flag is set, so deliberately deleting a course afterwards sticks.
+export function recoverYear2SemesterA(state) {
+  if (!state || typeof state !== 'object') return { state, changed: false };
+  state.prefs = state.prefs || {};
+  if (state.prefs.seededYear2SemesterA_v2) return { state, changed: false };
+  ensureYear2SemesterA(state, true);
+  const year = (state.years || []).find(y => normalizeCourseName(y.name) === normalizeCourseName("שנה ב'"));
+  const semA = year && (state.semesters || []).find(x => x.yearId === year.id &&
+    normalizeCourseName(x.name) === normalizeCourseName("סמסטר א'"));
+  const activeHasCourses = (state.courses || []).some(c => c.semesterId === state.prefs.activeSemesterId);
+  if (semA && !activeHasCourses) state.prefs.activeSemesterId = semA.id;
+  return { state, changed: true };
 }
 
 export function createEmptyState() {
@@ -521,6 +551,10 @@ class DataStore {
       formulas: Array.isArray(s.formulas) ? s.formulas : []
     };
     ensureYear2SemesterA(out);
+    // Wiped-by-cloud state: seed ran before (v1 flag) but no courses left.
+    if (out.prefs.seededYear2SemesterA && !out.prefs.seededYear2SemesterA_v2 && out.courses.length === 0) {
+      recoverYear2SemesterA(out);
+    }
     if (!out.prefs.activeSemesterId && out.semesters.length > 0) {
       const active = out.semesters.find(x => !x.isArchived) || out.semesters[out.semesters.length - 1];
       out.prefs.activeSemesterId = active.id;
@@ -831,9 +865,14 @@ class DataStore {
       const cloudEmpty = yearsSnap.empty;
 
       if (cloudEmpty && this.state.years.length > 0) {
+        // Seeded real courses must never be silently discarded just
+        // because the local state still carries isDemo=true.
+        const hasRealData = hasSeededYear2Courses(this.state) ||
+          (this.state.courses || []).some(c => !String(c.id).startsWith('crs_demo'));
         if (this.onCloudPrompt) {
-          const uploadLocal = await this.onCloudPrompt(this.state.isDemo);
+          const uploadLocal = await this.onCloudPrompt(this.state.isDemo, hasRealData);
           if (uploadLocal) {
+            if (hasRealData) this.state.isDemo = false;
             await this.pushFullStateToCloud(this.state);
           } else {
             const clean = createEmptyState();
@@ -842,6 +881,32 @@ class DataStore {
         } else {
           await this.pushFullStateToCloud(this.state);
         }
+      }
+
+      // One-time recovery (v2) BEFORE listeners attach, so an empty or
+      // wiped cloud state cannot overwrite the restored courses: load
+      // the cloud state, re-add missing seeded courses, push back.
+      try {
+        const cloudState = { isDemo: false, prefs: {} };
+        for (const col of COLLECTIONS) {
+          const snap = await this.fb.getDocs(this.fb.collection(this.db, 'users', user.uid, col));
+          cloudState[col] = [];
+          snap.forEach((d) => cloudState[col].push({ ...d.data(), id: d.id }));
+        }
+        const prefsSnap = await this.fb.getDoc(this.fb.doc(this.db, 'users', user.uid, 'meta', 'prefs'));
+        if (prefsSnap.exists()) {
+          cloudState.prefs = { ...prefsSnap.data() };
+          if (typeof cloudState.prefs.isDemo === 'boolean') cloudState.isDemo = cloudState.prefs.isDemo;
+        }
+        if (!cloudState.prefs.seededYear2SemesterA_v2) {
+          recoverYear2SemesterA(cloudState);
+          cloudState.isDemo = false;
+          this.state = { ...this.state, ...cloudState };
+          this.emit();
+          await this.pushFullStateToCloud(cloudState);
+        }
+      } catch (err) {
+        console.warn('Year2 semester A recovery check failed', err);
       }
 
       // Attach live listeners for every collection
