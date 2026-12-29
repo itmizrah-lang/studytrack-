@@ -241,7 +241,11 @@ export async function fetchDriveFilePart(fileId, deps = {}, onProgressArg = null
   return part;
 }
 
-export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], fileUriParts = [], systemInstruction = '', jsonMode = false, fetchImpl = null }) {
+// Auto-retry on Gemini overload (503) / rate-limit (429) — the
+// free tier gets shed first under load (hit repeatedly 2026-12-29).
+// onRetry({attempt, maxRetries, waitMs, status}) lets the UI show
+// a waiting message; retryDelaysMs/sleepImpl are injectable for tests.
+export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], fileUriParts = [], systemInstruction = '', jsonMode = false, fetchImpl = null, onRetry = null, retryDelaysMs = [5000, 15000, 30000], sleepImpl = null }) {
   const { apiKey, model } = getAiConfig();
   if (!apiKey) {
     throw new Error('NO_KEY');
@@ -276,13 +280,23 @@ export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], 
   }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const res = await (fetchImpl || fetch)(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
+  const sleep = sleepImpl || ((ms) => new Promise(r => setTimeout(r, ms)));
+  let lastError = null;
 
-  if (!res.ok) {
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    const res = await (fetchImpl || fetch)(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n').trim();
+      if (!text) throw new Error('לא התקבלה תשובה מהמודל — נסה שוב או בחר מודל אחר בהגדרות');
+      return text;
+    }
+
     const err = await res.json().catch(() => ({}));
     const exact = err?.error?.message || '';
     const e = new Error(exact
@@ -290,13 +304,22 @@ export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], 
       : `שגיאה מ-Gemini (${res.status})`);
     e.code = 'gemini';
     e.status = res.status;
-    throw e;
-  }
+    lastError = e;
 
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('\n').trim();
-  if (!text) throw new Error('לא התקבלה תשובה מהמודל — נסה שוב או בחר מודל אחר בהגדרות');
-  return text;
+    const retryable = res.status === 503 || res.status === 429;
+    if (!retryable || attempt >= retryDelaysMs.length) {
+      if (attempt > 0) e.message += ` (אחרי ${attempt} ניסיונות חוזרים)`;
+      throw e;
+    }
+    let waitMs = retryDelaysMs[attempt];
+    const retryAfter = Number(res.headers?.get?.('retry-after'));
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+      waitMs = Math.min(Math.max(retryAfter * 1000, 1000), 60000);
+    }
+    onRetry?.({ attempt: attempt + 1, maxRetries: retryDelaysMs.length, waitMs, status: res.status });
+    await sleep(waitMs);
+  }
+  throw lastError;
 }
 
 // ---------- Prompt Builders (also used for "העתק פרומפט מוכן" fallback) ----------
