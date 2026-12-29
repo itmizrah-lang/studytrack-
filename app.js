@@ -9,6 +9,8 @@ import {
   parseFirebaseConfig,
   getSavedFirebaseConfig,
   saveFirebaseConfigLocal,
+  isShareMode,
+  getCustomFirebaseConfig,
   COLLECTIONS
 } from './db.js';
 
@@ -2139,6 +2141,8 @@ function renderAiResults(zone, course) {
 // VIEW 6: Settings, Firebase Cloud Sync & AI Keys
 // =====================================================
 function renderSettingsPage(container) {
+  const shareMode = isShareMode();
+  const customFbCfg = getCustomFirebaseConfig();
   const fbCfg = getSavedFirebaseConfig();
   const aiCfg = getAiConfig();
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
@@ -2159,6 +2163,7 @@ service cloud.firestore {
           <h3 class="section-title">${icon('cloud')} סנכרון ענן Firebase (אייפון ↔ אייפד ↔ מחשב)</h3>
           <span class="badge ${store.syncStatus === 'online' ? 'badge-success' : store.syncStatus === 'error' ? 'badge-danger' : 'badge-neutral'}">${esc(store.syncMessage)}</span>
         </div>
+        ${shareMode ? `<div class="banner" style="margin:0;"><div class="banner-text"><span>${icon('shield')}</span><div><strong>מצב שיתוף</strong> — הענן של בעל האפליקציה לא מחובר. הנתונים נשמרים רק במכשיר הזה, אלא אם תחברו פרויקט Firebase משלכם כאן למטה.</div></div></div>` : ''}
 
         ${store.user ? `
           <div class="banner" style="margin-bottom:0;">
@@ -2172,7 +2177,7 @@ service cloud.firestore {
             <button class="btn btn-sm" id="btn-fb-force-push">דחוף נתונים מקומיים לענן</button>
           </div>
         ` : fbCfg ? `
-          <div class="muted small">פרויקט Firebase מחובר: <strong>${esc(fbCfg.projectId)}</strong>. התחבר כדי לסנכרן בין כל המכשירים שלך.</div>
+          <div class="muted small">${shareMode || customFbCfg ? 'פרויקט Firebase האישי שלך מחובר' : 'פרויקט Firebase מחובר'}: <strong>${esc(fbCfg.projectId)}</strong>. התחבר כדי לסנכרן בין כל המכשירים שלך.</div>
           <div class="banner warn" style="margin:4px 0;">
             <div class="banner-text">
               <span>${icon('shield')}</span>
@@ -2198,7 +2203,9 @@ service cloud.firestore {
           <div class="divider"></div>
           <button class="btn btn-xs btn-danger" id="btn-fb-clear-cfg">החלף / נקה הגדרות Firebase במכשיר</button>
         ` : `
-          <div class="muted small">כרגע האפליקציה פועלת במצב מקומי על המכשיר הזה. כדי לסנכרן בין אייפון, אייפד ומחשב — הדביקו כאן את קטע ה-<code>firebaseConfig</code> מפרויקט Firebase שלכם:</div>
+          <div class="muted small">${shareMode
+            ? 'כרגע האפליקציה פועלת במצב מקומי על המכשיר הזה בלבד — בלי הענן של בעל האפליקציה. רוצים סנכרון בין המכשירים שלכם? פתחו פרויקט Firebase חינמי משלכם ב-<a href="https://console.firebase.google.com" target="_blank" rel="noopener noreferrer">console.firebase.google.com</a>, הפעילו Authentication (אימייל/סיסמה) ו-Firestore, והדביקו כאן את קטע ה-<code>firebaseConfig</code> שלכם. הוא יישמר רק במכשיר הזה.'
+            : 'כרגע האפליקציה פועלת במצב מקומי על המכשיר הזה. כדי לסנכרן בין אייפון, אייפד ומחשב — הדביקו כאן את קטע ה-<code>firebaseConfig</code> מפרויקט Firebase שלכם:'}</div>
           <div class="field">
             <label>הדבק אובייקט firebaseConfig (JSON או קוד JS מהאתר של Firebase)</label>
             <textarea class="textarea ltr-input" id="fb-cfg-input" placeholder='const firebaseConfig = { apiKey: "...", authDomain: "...", projectId: "...", appId: "..." };'></textarea>

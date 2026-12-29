@@ -6,6 +6,7 @@
 
 const LOCAL_DATA_KEY = 'studytrack_data_v1';
 const LOCAL_FB_CONFIG_KEY = 'studytrack_firebase_config';
+const SHARE_MODE_KEY = 'studytrack_share_mode';
 const IDB_NAME = 'studytrack_media_db';
 const IDB_STORE = 'media';
 
@@ -705,18 +706,65 @@ export function parseFirebaseConfig(input) {
   return null;
 }
 
-export function getSavedFirebaseConfig() {
+// ---------- Share mode ----------
+// Opening the app with ?share=1 (or #share) puts this device into share
+// mode permanently (persisted in localStorage): the owner's embedded
+// Firebase project is ignored, so friends who get the link never connect
+// to the owner's cloud. They run fully local, or paste their OWN
+// firebaseConfig in Settings. A custom config saved on the device always
+// wins over the embedded one, even on later plain-link launches.
+// (?share=0 clears share mode — owner recovery if he opens a share link
+// on his own device.)
+export function resolveFirebaseMode({ shareFlag = null, persistedShare = false, customConfig = null, embeddedConfig = null } = {}) {
+  const share = shareFlag === true ? true : shareFlag === false ? false : !!persistedShare;
+  if (customConfig) return { share, config: customConfig, source: 'custom' };
+  if (share) return { share, config: null, source: 'share-local' };
+  if (embeddedConfig && embeddedConfig.apiKey) return { share, config: embeddedConfig, source: 'embedded' };
+  return { share, config: null, source: 'none' };
+}
+
+function readShareFlagFromUrl() {
   try {
-    const stored = localStorage.getItem(LOCAL_FB_CONFIG_KEY);
-    if (stored) {
-      const parsed = parseFirebaseConfig(stored);
-      if (parsed) return parsed;
+    const params = new URLSearchParams(window.location.search || '');
+    const v = params.get('share');
+    if (v !== null) return !(v === '0' || v.toLowerCase() === 'false');
+    const hash = String(window.location.hash || '').replace(/^#/, '');
+    if (hash === 'share' || hash.startsWith('share=') || hash.startsWith('share&')) {
+      return !/^share=(0|false)/i.test(hash);
     }
   } catch (_) {}
-  if (window.STUDYTRACK_FIREBASE_CONFIG && window.STUDYTRACK_FIREBASE_CONFIG.apiKey) {
-    return window.STUDYTRACK_FIREBASE_CONFIG;
-  }
   return null;
+}
+
+export function isShareMode() {
+  const flag = readShareFlagFromUrl();
+  try {
+    if (flag === true) localStorage.setItem(SHARE_MODE_KEY, '1');
+    if (flag === false) localStorage.removeItem(SHARE_MODE_KEY);
+    if (flag !== null) return flag;
+    return localStorage.getItem(SHARE_MODE_KEY) === '1';
+  } catch (_) {
+    return flag === true;
+  }
+}
+
+export function getCustomFirebaseConfig() {
+  try {
+    const stored = localStorage.getItem(LOCAL_FB_CONFIG_KEY);
+    if (stored) return parseFirebaseConfig(stored);
+  } catch (_) {}
+  return null;
+}
+
+export function getSavedFirebaseConfig() {
+  isShareMode(); // persist/clear share flag from URL on first read
+  const embedded = (typeof window !== 'undefined' && window.STUDYTRACK_FIREBASE_CONFIG) || null;
+  return resolveFirebaseMode({
+    shareFlag: readShareFlagFromUrl(),
+    persistedShare: (() => { try { return localStorage.getItem(SHARE_MODE_KEY) === '1'; } catch (_) { return false; } })(),
+    customConfig: getCustomFirebaseConfig(),
+    embeddedConfig: embedded
+  }).config;
 }
 
 export function saveFirebaseConfigLocal(cfg) {
