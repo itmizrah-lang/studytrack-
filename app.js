@@ -395,6 +395,200 @@ function renderLatex(latex, displayMode = true) {
   return `<code>${esc(clean)}</code>`;
 }
 
+
+// =====================================================
+// AI Markdown + LaTeX renderer (Hebrew RTL + math LTR)
+// AI output arrives as raw markdown with $...$ / $$...$$
+// LaTeX. Extract math first, escape all HTML, render
+// markdown blocks, then reinsert KaTeX-rendered math.
+// =====================================================
+function renderAiMarkdown(rawText) {
+  const placeholders = [];
+  const stash = (html, latex) => {
+    placeholders.push({ html, latex: latex || '' });
+    return `\uE000${placeholders.length - 1}\uE001`;
+  };
+  const mathHtml = (latex, display) => {
+    const clean = String(latex || '').trim();
+    const k = (typeof window !== 'undefined' && window.katex)
+      || (typeof globalThis !== 'undefined' ? globalThis.katex : null);
+    if (k && typeof k.renderToString === 'function') {
+      try {
+        return k.renderToString(clean, { throwOnError: false, displayMode: display, strict: false });
+      } catch (_) { /* fall through to clean fallback */ }
+    }
+    // KaTeX not loaded (offline/CDN blocked): clean code-style
+    // formula without raw $ signs everywhere.
+    return `<code class="ai-math-fallback" dir="ltr">${esc(clean)}</code>`;
+  };
+  const stashMath = (latex, display) => stash(
+    display
+      ? `<div class="ai-math-display" dir="ltr">${mathHtml(latex, true)}</div>`
+      : `<span class="ai-math-inline" dir="ltr">${mathHtml(latex, false)}</span>`,
+    String(latex || '').trim()
+  );
+
+  let text = String(rawText ?? '').replace(/\r\n?/g, '\n');
+
+  // Fenced code blocks first so their contents stay literal.
+  text = text.replace(/```[^\n]*\n([\s\S]*?)(?:```|$)/g, (m, code) =>
+    `\n${stash(`<pre class="ai-code-block" dir="ltr">${esc(code.replace(/\n$/, ''))}</pre>`)}\n`);
+  // Display math, then inline math — before any markdown work,
+  // so _, *, | inside formulas are never treated as markdown.
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (m, tex) => stashMath(tex, true));
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (m, tex) => stashMath(tex, true));
+  text = text.replace(/\\\((.+?)\\\)/g, (m, tex) => stashMath(tex, false));
+  text = text.replace(/\$([^$\n]+?)\$/g, (m, tex) => {
+    if (!tex.trim() || /^\s|\s$/.test(tex)) return m; // likely currency/plain text
+    return stashMath(tex, false);
+  });
+
+  const inline = (s) => {
+    let out = esc(s); // sanitize: no raw HTML from AI text, ever
+    out = out.replace(/`([^`]+)`/g, '<code class="ai-inline-code" dir="ltr">$1</code>');
+    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    out = out.replace(/\*(\S(?:[^*\n]*\S)?)\*/g, '<em>$1</em>');
+    out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    out = out.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return out;
+  };
+
+  // A line that is pure LaTeX without $...$ (models do this a
+  // lot, e.g. "v(t) = V_m \cos(\omega t + \phi)") — render it
+  // as display math. Any Hebrew in the line disqualifies it.
+  const isBareLatexLine = (line) => {
+    const t = line.trim();
+    if (!t || /[\u0590-\u05FF]/.test(t) || !/\\[a-zA-Z]+/.test(t)) return false;
+    const stripped = t.replace(/\uE000\d+\uE001/g, '');
+    return /^[\w\s\\{}()[\]=+\-*/^_.,:;|<>!']+$/.test(stripped);
+  };
+  const bareLatexHtml = (line) => {
+    const tex = line.trim().replace(/\uE000(\d+)\uE001/g, (m, i) => placeholders[+i]?.latex || '');
+    return `<div class="ai-math-display" dir="ltr">${mathHtml(tex, true)}</div>`;
+  };
+
+  const splitRow = (line) => {
+    const cells = line.trim().replace(/^\||\|$/g, '').split('|');
+    return cells.map(c => c.trim());
+  };
+  const isTableSep = (line) => {
+    if (!line || !line.includes('-')) return false;
+    const cells = splitRow(line);
+    return cells.length > 0 && cells.every(c => /^:?-{2,}:?$/.test(c));
+  };
+
+  function renderListItems(items, start, indent) {
+    const type = items[start].ordered ? 'ol' : 'ul';
+    let html = `<${type}>`;
+    let i = start;
+    while (i < items.length && items[i].indent >= indent) {
+      if (items[i].indent > indent) {
+        const [sub, next] = renderListItems(items, i, items[i].indent);
+        html = html.replace(/<\/li>$/, `${sub}</li>`);
+        i = next;
+        continue;
+      }
+      html += `<li>${items[i].html}</li>`;
+      i++;
+    }
+    return [`${html}</${type}>`, i];
+  }
+
+  const lines = text.split('\n');
+  const html = [];
+  let para = [];
+  let quote = [];
+  let list = null;
+  const flushPara = () => {
+    if (para.length) { html.push(`<p>${para.map(inline).join('<br>')}</p>`); para = []; }
+  };
+  const flushQuote = () => {
+    if (quote.length) { html.push(`<blockquote>${quote.map(inline).join('<br>')}</blockquote>`); quote = []; }
+  };
+  const flushList = () => {
+    if (list && list.length) html.push(renderListItems(list, 0, list[0].indent)[0]);
+    list = null;
+  };
+  const flushAll = () => { flushPara(); flushQuote(); flushList(); };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) { flushAll(); continue; }
+
+    // Standalone display-math / code placeholder on its own line
+    const solo = trimmed.match(/^\uE000(\d+)\uE001$/);
+    if (solo) { flushAll(); html.push(placeholders[+solo[1]].html); continue; }
+
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) { flushAll(); html.push('<hr>'); continue; }
+
+    const heading = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    if (heading) {
+      flushAll();
+      const level = Math.min(heading[1].length + 2, 6); // # -> h3 ... ####+ -> h6
+      html.push(`<h${level}>${inline(heading[2])}</h${level}>`);
+      continue;
+    }
+
+    // Table: header row + separator row, then body rows
+    if (trimmed.includes('|') && isTableSep(lines[i + 1] || '')) {
+      flushAll();
+      const header = splitRow(trimmed);
+      const aligns = splitRow(lines[i + 1]).map(c =>
+        /^:-+:$/.test(c) ? 'center' : /^-+:$/.test(c) ? 'right' : /^:-+$/.test(c) ? 'left' : '');
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+        rows.push(splitRow(lines[i]));
+        i++;
+      }
+      i--; // outer loop advances past the last consumed line
+      const cell = (tag, content, idx) =>
+        `<${tag}${aligns[idx] ? ` style="text-align:${aligns[idx]}"` : ''}>${inline(content)}</${tag}>`;
+      html.push(
+        `<div class="ai-table-wrap"><table dir="rtl"><thead><tr>${
+          header.map((c, idx) => cell('th', c, idx)).join('')
+        }</tr></thead><tbody>${
+          rows.map(r => `<tr>${header.map((_, idx) => cell('td', r[idx] || '', idx)).join('')}</tr>`).join('')
+        }</tbody></table></div>`
+      );
+      continue;
+    }
+
+    const item = line.match(/^(\s*)([-*+•]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      flushPara(); flushQuote();
+      if (!list) list = [];
+      const content = item[3].replace(/^\[ \]\s*/, '☐ ').replace(/^\[[xX]\]\s*/, '☑ ');
+      list.push({
+        indent: item[1].replace(/\t/g, '  ').length,
+        ordered: /\d/.test(item[2]),
+        html: inline(content)
+      });
+      continue;
+    }
+    // Indented continuation of the previous list item
+    if (list && list.length && /^\s{2,}\S/.test(line)) {
+      list[list.length - 1].html += `<br>${inline(trimmed)}`;
+      continue;
+    }
+
+    const quoted = trimmed.match(/^>\s?(.*)$/);
+    if (quoted) { flushPara(); flushList(); quote.push(quoted[1]); continue; }
+
+    if (isBareLatexLine(line)) { flushAll(); html.push(bareLatexHtml(line)); continue; }
+
+    flushQuote(); flushList();
+    para.push(trimmed);
+  }
+  flushAll();
+
+  return html.join('\n').replace(/\uE000(\d+)\uE001/g, (m, i) => placeholders[+i]?.html || '');
+}
+
 async function copyText(text, successMsg = 'הועתק ללוח') {
   try {
     await navigator.clipboard.writeText(text);
@@ -755,7 +949,7 @@ function renderHome(container) {
           <span class="badge badge-primary">${icon('sparkle')} המלצת AI להיום</span>
           <button class="icon-btn" id="btn-close-briefing" style="width:28px;height:28px;">${icon('close')}</button>
         </div>
-        <div class="ai-output" style="padding:10px;border:none;background:transparent;">${esc(ui.aiBriefingText)}</div>
+        <div class="ai-output ai-md" dir="rtl" style="padding:10px;border:none;background:transparent;">${renderAiMarkdown(ui.aiBriefingText)}</div>
       </div>
     ` : ''}
 
@@ -1449,7 +1643,7 @@ function renderResourceCard(r) {
         </div>
       </div>
 
-      ${r.content ? `<div class="resource-summary-text">${esc(r.content)}</div>` : ''}
+      ${r.content ? `<div class="resource-summary-text ai-md" dir="rtl">${renderAiMarkdown(r.content)}</div>` : ''}
 
       <div class="item-actions">
         ${canEmbedDrive ? `<button class="btn btn-xs btn-primary" data-preview-drive="${esc(r.id)}">${icon('eye')} תצוגה מקדימה</button>` : ''}
@@ -1800,6 +1994,22 @@ function renderAiPage(container) {
       return;
     }
     const btn = container.querySelector('#btn-ai-run');
+    let retryTimer = null;
+    const onRetry = ({ attempt, maxRetries, waitMs, status }) => {
+      let remain = Math.round(waitMs / 1000);
+      const paint = () => {
+        btn.innerHTML = `${icon('sparkle')} Gemini עמוס (${status}) — מנסה שוב בעוד ${remain} שניות (${attempt}/${maxRetries})...`;
+      };
+      paint();
+      clearInterval(retryTimer);
+      retryTimer = setInterval(() => {
+        remain -= 1;
+        if (remain <= 0) {
+          clearInterval(retryTimer);
+          btn.innerHTML = `${icon('sparkle')} מנתח...`;
+        } else paint();
+      }, 1000);
+    };
     btn.disabled = true;
     btn.innerHTML = `${icon('sparkle')} ${src ? 'מוריד את הסיכום מהדרייב...' : 'מנתח...'}`;
 
@@ -1817,7 +2027,8 @@ function renderAiPage(container) {
         const out = await callGemini({
           prompt: buildSummarizePrompt({ courseName: c?.name, rawText: rawWithSrc }),
           imageDataUrl: ui.lastAiImage,
-          fileParts
+          fileParts,
+          onRetry
         });
         ui.aiSummaryResult = out;
         ui.aiSummarySourceTitle = src ? src.title : '';
@@ -1827,7 +2038,8 @@ function renderAiPage(container) {
           prompt: buildExtractFormulasPrompt({ courseName: c?.name, rawText: rawWithSrc }),
           imageDataUrl: ui.lastAiImage,
           fileParts,
-          jsonMode: true
+          jsonMode: true,
+          onRetry
         });
         ui.aiExtractedFormulas = parseFormulaJson(out);
         renderAiResults(container.querySelector('#ai-result-zone'), c);
@@ -1839,6 +2051,7 @@ function renderAiPage(container) {
         toast(err.message || 'שגיאה בקריאה ל-AI', 'error');
       }
     } finally {
+      clearInterval(retryTimer);
       btn.disabled = false;
       btn.innerHTML = `${icon('sparkle')} ${ui.aiToolTab === 'summarize' ? 'סכם עכשיו' : 'חלץ נוסחאות'}`;
     }
@@ -1859,7 +2072,7 @@ function renderAiResults(zone, course) {
             <button class="btn btn-xs btn-primary" id="btn-save-sum">${icon('plus')} שמור בקורס ${esc(course?.name || '')}</button>
           </div>
         </div>
-        <div class="ai-output">${esc(ui.aiSummaryResult)}</div>
+        <div class="ai-output ai-md" dir="rtl">${renderAiMarkdown(ui.aiSummaryResult)}</div>
       </div>
     `;
     zone.querySelector('#btn-copy-sum').onclick = () => copyText(ui.aiSummaryResult);
@@ -2249,7 +2462,11 @@ async function handleAiBriefing() {
 
   toast('מכין לך תקציר מצב...', 'info');
   try {
-    ui.aiBriefingText = await callGemini({ prompt });
+    ui.aiBriefingText = await callGemini({
+      prompt,
+      onRetry: ({ attempt, maxRetries, waitMs, status }) =>
+        toast(`Gemini עמוס (${status}) — מנסה שוב בעוד ${Math.round(waitMs / 1000)} שניות (${attempt}/${maxRetries})`, 'info')
+    });
     render();
   } catch (e) {
     toast(e.message || 'שגיאה ב-AI', 'error');
@@ -2306,8 +2523,14 @@ function openAssignmentHintModal(a, course) {
         out.innerHTML = `<div class="muted small">חושב...</div>`;
         try {
           const mediaUrl = a.mediaId ? await store.getMedia(a.mediaId) : null;
-          const reply = await callGemini({ prompt: getPrompt(), imageDataUrl: mediaUrl });
-          out.innerHTML = `<div class="ai-output">${esc(reply)}</div>`;
+          const reply = await callGemini({
+            prompt: getPrompt(),
+            imageDataUrl: mediaUrl,
+            onRetry: ({ attempt, maxRetries, waitMs, status }) => {
+              out.innerHTML = `<div class="muted small">Gemini עמוס (${status}) — מנסה שוב בעוד ${Math.round(waitMs / 1000)} שניות (${attempt}/${maxRetries})...</div>`;
+            }
+          });
+          out.innerHTML = `<div class="ai-output ai-md" dir="rtl">${renderAiMarkdown(reply)}</div>`;
         } catch (err) {
           out.innerHTML = err.message === 'NO_KEY'
             ? `<div class="small" style="color:var(--warning);">לא הוגדר מפתח API — לחץ ״העתק פרומפט מוכן״ או הוסף מפתח בהגדרות.</div>`
@@ -3172,7 +3395,7 @@ function init() {
 
   // Re-render math after KaTeX deferred script loads
   window.addEventListener('load', () => {
-    if (ui.courseTab === 'formulas' || ui.view === 'ai') render();
+    if (ui.courseTab === 'formulas' || ui.courseTab === 'resources' || ui.view === 'ai' || ui.view === 'home') render();
   });
 
   // Register Service Worker (for Offline PWA)
