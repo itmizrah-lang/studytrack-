@@ -36,6 +36,79 @@ function isoTimeOffset(days) {
   return d.toISOString();
 }
 
+
+// ---------- Year 2 / Semester A course seed (additive, one-time) ----------
+// Ensures the owner's year-2 semester-A courses and their formula sheets
+// exist. Runs once per data set (prefs.seededYear2SemesterA), only adds
+// missing items, and never overwrites existing fields — code, credits,
+// pinnedFormulaUrl and exam dates are filled only when empty. Deleting a seeded course
+// afterwards will not bring it back.
+const YEAR2_SEMESTER_A_COURSES = [
+  { id: 'crs_physics_3', name: 'פיזיקה ג', code: '141040', credits: 3.5, color: '#38bdf8',
+    pinnedFormulaUrl: './formulas/physics-3.b64', examDate: '2027-01-24', examDateB: '2027-02-21',
+    matchName: n => /פיזיקה(ג|3)/.test(n) },
+  { id: 'crs_complex_functions', name: 'פונקציות מרוכבות', code: '120511', credits: 3.5, color: '#a78bfa',
+    pinnedFormulaUrl: './formulas/complex-functions.b64', examDate: '2027-01-20', examDateB: '2027-02-18',
+    matchName: n => n.includes('פונקציותמרוכבות') },
+  { id: 'crs_160010', name: 'מבוא לכימיה כללית', code: '160010', credits: 2.5, color: '#34d399',
+    pinnedFormulaUrl: './formulas/general-chemistry.b64', examDate: '2027-02-01', examDateB: '2027-02-24',
+    matchName: n => n.includes('כימיה') },
+  { id: 'crs_130521', name: 'הנדסת חשמל 2', code: '130521', credits: 3.5, color: '#fbbf24',
+    pinnedFormulaUrl: './formulas/electrical-engineering-2.b64', examDate: '2027-01-28', examDateB: '2027-02-26',
+    matchName: n => n.includes('הנדסתחשמל') },
+  { id: 'crs_130311', name: 'מבוא למבנה המחשב', code: '130311', credits: 3.5, color: '#f472b6',
+    pinnedFormulaUrl: '', examDate: '2027-02-09', examDateB: '2027-03-05',
+    matchName: n => n.includes('מבנההמחשב') }
+];
+
+function normalizeCourseName(name) {
+  return String(name || '').replace(/[\s"'׳״_-]/g, '');
+}
+
+export function ensureYear2SemesterA(state) {
+  if (!state || typeof state !== 'object') return state;
+  state.prefs = state.prefs || {};
+  if (state.prefs.seededYear2SemesterA) return state;
+  state.years = Array.isArray(state.years) ? state.years : [];
+  state.semesters = Array.isArray(state.semesters) ? state.semesters : [];
+  state.courses = Array.isArray(state.courses) ? state.courses : [];
+
+  let year = state.years.find(y => normalizeCourseName(y.name) === normalizeCourseName("שנה ב'"));
+  if (!year) {
+    year = { id: 'yr_year_2', name: "שנה ב'", order: 2, updatedAt: Date.now() };
+    state.years.push(year);
+  }
+  let semester = state.semesters.find(x => x.yearId === year.id &&
+    normalizeCourseName(x.name) === normalizeCourseName("סמסטר א'"));
+  if (!semester) {
+    semester = { id: 'sem_year_2_a', yearId: year.id, name: "סמסטר א'", isArchived: false, updatedAt: Date.now() };
+    state.semesters.push(semester);
+  }
+
+  for (const spec of YEAR2_SEMESTER_A_COURSES) {
+    let course = (spec.code && state.courses.find(c => String(c.code || '').trim() === spec.code)) ||
+      state.courses.find(c => spec.matchName(normalizeCourseName(c.name)));
+    if (!course) {
+      course = {
+        id: spec.id, semesterId: semester.id, name: spec.name, code: spec.code,
+        lecturer: '', color: spec.color, credits: spec.credits,
+        pinnedFormulaUrl: spec.pinnedFormulaUrl, prereqCourseId: '',
+        examDate: spec.examDate, examDateB: spec.examDateB, updatedAt: Date.now()
+      };
+      state.courses.push(course);
+    } else {
+      // Existing course: fill only empty fields, never overwrite or move it.
+      if (!String(course.code || '').trim() && spec.code) course.code = spec.code;
+      if ((course.credits === '' || course.credits == null) && spec.credits !== '') course.credits = spec.credits;
+      if (!course.pinnedFormulaUrl && spec.pinnedFormulaUrl) course.pinnedFormulaUrl = spec.pinnedFormulaUrl;
+      if (!course.examDate && spec.examDate) course.examDate = spec.examDate;
+      if (!course.examDateB && spec.examDateB) course.examDateB = spec.examDateB;
+    }
+  }
+  state.prefs.seededYear2SemesterA = true;
+  return state;
+}
+
 export function createEmptyState() {
   const yId = uid('yr');
   const sId = uid('sem');
@@ -430,7 +503,7 @@ class DataStore {
         }
       }
     } catch (e) { console.warn('Failed reading local state', e); }
-    const demo = createDemoState();
+    const demo = this.normalizeState(createDemoState());
     this.persistLocal(demo);
     return demo;
   }
@@ -447,6 +520,7 @@ class DataStore {
       resources: Array.isArray(s.resources) ? s.resources : [],
       formulas: Array.isArray(s.formulas) ? s.formulas : []
     };
+    ensureYear2SemesterA(out);
     if (!out.prefs.activeSemesterId && out.semesters.length > 0) {
       const active = out.semesters.find(x => !x.isArchived) || out.semesters[out.semesters.length - 1];
       out.prefs.activeSemesterId = active.id;
