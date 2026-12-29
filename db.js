@@ -139,6 +139,141 @@ export function recoverYear2SemesterA(state) {
   return { state, changed: true };
 }
 
+
+// ---------- Drive lesson summaries seed (additive, one-time) ----------
+// Adds the owner's Google Drive lesson summaries (סיכומי שיעורים only —
+// no exercises/screenshots) as 'drive' resources on their courses, plus
+// a new סדנא במבנה המחשב course. Runs once per data set
+// (prefs.seededDriveSummariesV1): only adds missing items, never
+// overwrites or deletes existing resources, and deleting a seeded
+// summary afterwards will not bring it back. The files stay in the
+// owner's Drive; the app only links to them (with in-app preview).
+const DRIVE_SUMMARY_COURSES = [
+  { folder: 'הנדסת חשמל 2', code: '130521', matchName: n => n.includes('הנדסתחשמל') },
+  { folder: 'מבוא לכימיה', code: '160010', matchName: n => n.includes('כימיה') },
+  // Must not cross-match סדנא במבנה המחשב: require מבוא and exclude סדנא.
+  { folder: 'מבוא למבנה המחשב', code: '130311',
+    matchName: n => n.includes('מבואלמבנההמחשב') && !n.includes('סדנא') },
+  { folder: 'פונ‘ מרוכבות', code: '120511', matchName: n => n.includes('מרוכבות') },
+  { folder: 'פיזיקה ג', code: '141040', matchName: n => /פיזיקה(ג|3)/.test(n) }
+];
+
+const DRIVE_WORKSHOP_COURSE = {
+  id: 'crs_workshop_cs', name: 'סדנא במבנה המחשב', color: '#2dd4bf'
+};
+
+// [Drive folder, title, Drive file id]
+const DRIVE_SUMMARIES = [
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - סיכום קצר", "1CEBwYeGZ_kfVDTu85nbjW0_U7cX424Fj"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 1-3 - שיטת הפאזורים", "1wVEFOVZXeiZpdZoDW4lMjlMjW3XWVA-U"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 10-11 - שנאים, תלת פאזי", "1K5nALYWqLLSa92Gjt7uiltPNOQVWZpjm"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 11 - מעגלי תהודה", "1U9E-v_w19vXmCepboLEkrBAPZsJZFEUm"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 3-4 - משפטי רשת פאזורים", "14Y6Htf4bgeO02HuYV44_iHJEpwyr9PUc"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 4-6 - הספקים", "1gwfSNCX-0YEx2DUsa7QD3oylxEN9rUO1"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 7-8 - התמרות לפלס", "17FHwjv9j7TcWmaQHCrQBCkzUSCfaK3XN"],
+  ["הנדסת חשמל 2", "הנדסת חשמל 2 - שיעורים 9-10 - טורי פורייה", "165ujdnxFuO0huYtzjksXgJWAFx8fgBub"],
+  ["מבוא לכימיה", "כימיה - שיעורים 1-4 - האטום", "1WkeAt9tH8vWAR2jnlvzxkb9KF5snwEFA"],
+  ["מבוא לכימיה", "כימיה - שיעורים 11 - גזים", "1KWWkTIFvLoHYn79PDdhkCLavtBqwWuDQ"],
+  ["מבוא לכימיה", "כימיה - שיעורים 12-14 - שיווי משקל כימי, חומצות ובסיסים", "1UnmVedVBQ1OKMfOq7hRO5jZ-_-A2dljA"],
+  ["מבוא לכימיה", "כימיה - שיעורים 5-7 - מולקולות", "1tNo5OvB0HQStnKTPIOpk5yIK-WvGHH2r"],
+  ["מבוא לכימיה", "כימיה - שיעורים 7-8 - קשרים בין מולקולרים", "1QwBpyZyX_0MJ0_ShdO81ZqFXPGyNo1Sh"],
+  ["מבוא לכימיה", "כימיה - שיעורים 8-10 - שינוי תרכובות", "1lQGlXMPJvavWj70LkKZuskSu1CgjPixP"],
+  ["מבוא למבנה המחשב", "דף טרור - עם תוספות בכתב יד1", "13zu-b_Z8CdRRC7AVSQjdOW0VQdWhf_OB"],
+  ["מבוא למבנה המחשב", "דף טרור - עם תוספות בכתב יד2", "1CwlDj7AAEAfFdZIu7AwbERGNmn3yDHDQ"],
+  ["מבוא למבנה המחשב", "דף טרור משולב - פייפ ובווס להדפסה", "1oHwwmo0qwE-_ZRsM4z6dSSiTII0paXuR"],
+  ["מבוא למבנה המחשב", "מבוא למבנה המחשב - סיכום מדפי התרגיל 3-8", "1YgqmwouArWrnN6iY_T5Bi-Ees5nuRdcK"],
+  ["סדנא במבנה המחשב", "מעבדה מס 1", "1MZCoiU64GAcC4VYU6Hj8QdxUN_HaqZJ6"],
+  ["סדנא במבנה המחשב", "מעבדה מס 2", "1p1JjkxVteAI-k-OeyZWaoyH13gw205IS"],
+  ["סדנא במבנה המחשב", "מעבדה מס 3", "1Af3sG37rTbC1bj-iXSp8CqYGQ70g1Qw2"],
+  ["סדנא במבנה המחשב", "מעבדה מס 4", "1IDsOjAMO-72m6OtIrPy7Q5luAl8bS0jF"],
+  ["סדנא במבנה המחשב", "מעבדה מס 5 ", "1S7uhCXrxrOdIqTVB356Wy3WZ8qttkpl5"],
+  ["סדנא במבנה המחשב", "מעבדה מס 6", "1W_NVLspJ44nuNyohaAI_A-_Mt9hoxhRP"],
+  ["פונ‘ מרוכבות", "פונ‘ מרוכבות - שיעורים 1-2 - הקדמה", "1MZFZhp4urYt6f8ZpD-IPP0dSpmVKNcyX"],
+  ["פונ‘ מרוכבות", "פונ‘ מרוכבות - שיעורים 3-6 - אנליטיות", "1lmQXfm2HD2I1CXwud8Da4OXMzFsK7qpq"],
+  ["פונ‘ מרוכבות", "פונ‘ מרוכבות - שיעורים 6-12 - אנטגרלים וטורים", "1k10Dp8czBxA2ZxEdkHAhQgOFt_Mm4Dtf"],
+  ["פיזיקה ג", "דף טרור חסר בפיזיקה - אורי שנפס", "1OFnDWA_gPj6WHzIR8lK1DXVKfbcqqLe4"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 1-2 - גלים, יאנג", "1nbGUeJGfcoX6DQq32phr-Yb1-1Es0SPz"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 10-11 - משוואות שרדינגר", "1eRVCtP7y17njJFORbVS1tjTXILoP1ftm"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 12-13 - פתרונות למשוואת שרדינגר", "1WQ08EMqzrkuMYztC-gU0aCXAHNYxKPoA"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 13 - אוליסטור הרמוני ומימן", "1lgGzHE9vZlLDUe26lApG55hMw8hp67Fc"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 13-14 - ספין, הטבלה המחזורית", "15-EQ0xKZO7eRjyL6Sk7f9ppzkL2Y5oAk"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 2-3 - התאבכות וניסוי יאנג", "1VZZJAop8YELjnxaYeszMUVt4W_lkTJt7"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 3-5 -  עקיפה, עומדים, אנרגיה", "1TEWzyIc_LANsc1uqW7QQtI09wfSO13G5"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 5-6 - בעיות בפיזיקה קלאסית", "1BHxcS8KVjYZ5eXhamHmhcujXhGikWBtu"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 6 - מבנה האטום חלק א", "1fhimQ8XQZwHsy-UKIszfeWiZOrTOtVGX"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 7-8 - קווינטוט הקרינה האלמג", "1k6aW8o_zEYGMMwVDPMwXi7Q9GSSijTlc"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 8 - מבנה האטום ב‘", "14kTdbh5Sa0sfg3Z5oHun-RgYp3CFajcZ"],
+  ["פיזיקה ג", "פיזיקה ג - שיעורים 9-10 - גלי דה ברולי, אי הוודאות", "1dtoNP50fUcHDD_wpouO80Jb2s2EusDxp"],
+];
+
+export function seedDriveSummaries(state) {
+  if (!state || typeof state !== 'object') return { state, changed: false };
+  state.prefs = state.prefs || {};
+  if (state.prefs.seededDriveSummariesV1) return { state, changed: false };
+  state.years = Array.isArray(state.years) ? state.years : [];
+  state.semesters = Array.isArray(state.semesters) ? state.semesters : [];
+  state.courses = Array.isArray(state.courses) ? state.courses : [];
+  state.resources = Array.isArray(state.resources) ? state.resources : [];
+
+  // Year 2 / Semester A (same lookup as ensureYear2SemesterA).
+  let year = state.years.find(y => normalizeCourseName(y.name) === normalizeCourseName("שנה ב'"));
+  if (!year) {
+    year = { id: 'yr_year_2', name: "שנה ב'", order: 2, updatedAt: Date.now() };
+    state.years.push(year);
+  }
+  let semester = state.semesters.find(x => x.yearId === year.id &&
+    normalizeCourseName(x.name) === normalizeCourseName("סמסטר א'"));
+  if (!semester) {
+    semester = { id: 'sem_year_2_a', yearId: year.id, name: "סמסטר א'", isArchived: false, updatedAt: Date.now() };
+    state.semesters.push(semester);
+  }
+
+  // Resolve each Drive folder to an existing course (by code, then name).
+  const courseByFolder = {};
+  for (const spec of DRIVE_SUMMARY_COURSES) {
+    courseByFolder[spec.folder] =
+      state.courses.find(c => String(c.code || '').trim() === spec.code) ||
+      state.courses.find(c => spec.matchName(normalizeCourseName(c.name))) ||
+      null;
+  }
+
+  // Workshop gets its own course; never reuse מבוא למבנה המחשב.
+  let workshop = state.courses.find(c => c.id === DRIVE_WORKSHOP_COURSE.id) ||
+    state.courses.find(c => {
+      const n = normalizeCourseName(c.name);
+      return n.includes('סדנא') && n.includes('מבנההמחשב');
+    });
+  if (!workshop) {
+    workshop = {
+      id: DRIVE_WORKSHOP_COURSE.id, semesterId: semester.id,
+      name: DRIVE_WORKSHOP_COURSE.name, code: '', lecturer: '',
+      color: DRIVE_WORKSHOP_COURSE.color, credits: '',
+      pinnedFormulaUrl: '', prereqCourseId: '',
+      examDate: '', examDateB: '', updatedAt: Date.now()
+    };
+    state.courses.push(workshop);
+  }
+  courseByFolder[DRIVE_WORKSHOP_COURSE.name] = workshop;
+
+  const existingIds = new Set(state.resources.map(r => r.id));
+  const existingUrls = new Set(state.resources.map(r => String(r.url || '')));
+  for (const [folder, title, fileId] of DRIVE_SUMMARIES) {
+    const course = courseByFolder[folder];
+    if (!course) continue; // course missing: skip rather than misfile
+    const id = `res_drive_${fileId}`;
+    const url = `https://drive.google.com/file/d/${fileId}/view`;
+    if (existingIds.has(id) || existingUrls.has(url)) continue;
+    state.resources.push({
+      id, courseId: course.id, title, type: 'drive', url,
+      content: '', targetCourseId: '', updatedAt: Date.now()
+    });
+    existingIds.add(id);
+    existingUrls.add(url);
+  }
+  state.prefs.seededDriveSummariesV1 = true;
+  return { state, changed: true };
+}
+
 export function createEmptyState() {
   const yId = uid('yr');
   const sId = uid('sem');
@@ -555,6 +690,10 @@ class DataStore {
     if (out.prefs.seededYear2SemesterA && !out.prefs.seededYear2SemesterA_v2 && out.courses.length === 0) {
       recoverYear2SemesterA(out);
     }
+    // One-time Drive lesson-summaries seed (local path; the cloud path
+    // seeds the loaded cloud state in attachUserCloud and pushes it, so
+    // Firestore listeners cannot wipe the seeded summaries).
+    seedDriveSummaries(out);
     if (!out.prefs.activeSemesterId && out.semesters.length > 0) {
       const active = out.semesters.find(x => !x.isArchived) || out.semesters[out.semesters.length - 1];
       out.prefs.activeSemesterId = active.id;
@@ -898,8 +1037,20 @@ class DataStore {
           cloudState.prefs = { ...prefsSnap.data() };
           if (typeof cloudState.prefs.isDemo === 'boolean') cloudState.isDemo = cloudState.prefs.isDemo;
         }
+        let cloudChanged = false;
         if (!cloudState.prefs.seededYear2SemesterA_v2) {
           recoverYear2SemesterA(cloudState);
+          cloudChanged = true;
+        }
+        // One-time Drive lesson-summaries seed on the cloud state,
+        // pushed BEFORE listeners attach so they cannot wipe it.
+        // If the flag is already in cloud prefs, this is a no-op and
+        // deliberately deleted summaries stay deleted.
+        if (!cloudState.prefs.seededDriveSummariesV1) {
+          seedDriveSummaries(cloudState);
+          cloudChanged = true;
+        }
+        if (cloudChanged) {
           cloudState.isDemo = false;
           this.state = { ...this.state, ...cloudState };
           this.emit();
