@@ -69,8 +69,10 @@ export const MAX_INLINE_FILE_BYTES = 15 * 1024 * 1024;
 export function driveDownloadUrls(fileId) {
   const id = encodeURIComponent(fileId);
   return [
-    `https://drive.usercontent.google.com/download?id=${id}&export=download`,
-    `https://drive.google.com/uc?export=download&id=${id}`
+    // confirm=t skips Drive's virus-scan interstitial for large files —
+    // without it, big PDFs can return an HTML page instead of the file.
+    `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
+    `https://drive.google.com/uc?export=download&confirm=t&id=${id}`
   ];
 }
 
@@ -81,36 +83,109 @@ function sniffMimeType(bytes) {
   return null;
 }
 
-function bytesToBase64(bytes) {
+const mb = (n) => (n / 1048576).toFixed(1);
+
+// Chunked base64 that yields to the event loop periodically — building one
+// giant binary string for a 13MB file can freeze/kill Safari on iPad.
+async function bytesToBase64(bytes) {
+  const parts = [];
+  const CHUNK = 0x4000; // multiple of 3 would matter for per-chunk btoa; we join first
   let bin = '';
-  const CHUNK = 0x8000;
   for (let i = 0; i < bytes.length; i += CHUNK) {
     bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+    if (bin.length >= 1024 * 1024) {
+      // btoa only on 3-byte-aligned slices so padding never appears mid-string
+      const cut = bin.length - (bin.length % 3);
+      parts.push(btoa(bin.slice(0, cut)));
+      bin = bin.slice(cut);
+      await new Promise(r => setTimeout(r, 0));
+    }
   }
-  return btoa(bin);
+  if (bin) parts.push(btoa(bin));
+  return parts.join('');
+}
+
+function driveError(code, message) {
+  const e = new Error(message);
+  e.code = code;
+  return e;
+}
+
+// Streamed read with progress; falls back to arrayBuffer() when the
+// browser gives no readable stream. Aborts early past the size limit
+// instead of downloading a huge file into memory first.
+async function readResponseBytes(res, onProgress) {
+  const total = Number(res.headers?.get?.('content-length')) || 0;
+  if (total > MAX_INLINE_FILE_BYTES) {
+    throw driveError('too-large', `הקובץ גדול מדי לסיכום ישיר (${mb(total)}MB, המקסימום כ־15MB). נסה סיכום קצר יותר או הדבק טקסט ידנית.`);
+  }
+  if (total > 10 * 1024 * 1024) onProgress?.({ phase: 'large', received: 0, total });
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    onProgress?.({ phase: 'download', received: buf.length, total: total || buf.length });
+    return buf;
+  }
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    if (received > MAX_INLINE_FILE_BYTES) {
+      try { await reader.cancel(); } catch (_) {}
+      throw driveError('too-large', `הקובץ גדול מדי לסיכום ישיר (מעל ${mb(received)}MB, המקסימום כ־15MB). נסה סיכום קצר יותר או הדבק טקסט ידנית.`);
+    }
+    onProgress?.({ phase: 'download', received, total });
+  }
+  const buf = new Uint8Array(received);
+  let off = 0;
+  for (const ch of chunks) { buf.set(ch, off); off += ch.length; }
+  return buf;
 }
 
 // Download a public (anyone-with-the-link) Drive file and return it as a
-// Gemini inline_data part. Throws Hebrew, user-facing errors.
-export async function fetchDriveFilePart(fileId, fetchImpl = fetch) {
-  let lastErr = null;
+// Gemini inline_data part. Throws Hebrew, user-facing errors that say
+// what actually failed (network / HTTP status / HTML page / too large).
+export async function fetchDriveFilePart(fileId, fetchImpl = fetch, onProgress = null) {
+  const failures = [];
   for (const url of driveDownloadUrls(fileId)) {
-    try {
-      const res = await fetchImpl(url);
-      if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
-      const buf = new Uint8Array(await res.arrayBuffer());
-      const mime = sniffMimeType(buf);
-      if (!mime) { lastErr = new Error('not-a-file'); continue; } // e.g. HTML sign-in/virus-scan page
-      if (buf.length > MAX_INLINE_FILE_BYTES) {
-        throw new Error(`הקובץ גדול מדי לסיכום ישיר (${(buf.length / 1048576).toFixed(1)}MB, המקסימום כ־15MB). נסה סיכום קצר יותר או הדבק טקסט ידנית.`);
+    for (let attempt = 0; attempt < 2; attempt++) { // one retry on transient network failure
+      try {
+        const res = await fetchImpl(url);
+        if (!res.ok) {
+          failures.push(`HTTP ${res.status}`);
+          break; // HTTP errors won't fix themselves on retry; try fallback URL
+        }
+        const ctype = (res.headers?.get?.('content-type') || '').toLowerCase();
+        const buf = await readResponseBytes(res, onProgress);
+        const mime = sniffMimeType(buf);
+        if (!mime) {
+          failures.push(ctype.includes('text/html') ? 'HTML' : `not-a-file (${ctype || 'unknown'}, ${mb(buf.length)}MB)`);
+          break; // interstitial/sign-in page; try fallback URL
+        }
+        onProgress?.({ phase: 'encode', received: buf.length, total: buf.length });
+        return {
+          inline_data: { mime_type: mime, data: await bytesToBase64(buf) },
+          sizeBytes: buf.length,
+          largeFile: buf.length > 10 * 1024 * 1024
+        };
+      } catch (err) {
+        if (err.code === 'too-large') throw err;
+        failures.push(`network: ${err.message || err}`);
+        if (attempt === 0) await new Promise(r => setTimeout(r, 800));
       }
-      return { inline_data: { mime_type: mime, data: bytesToBase64(buf) }, sizeBytes: buf.length };
-    } catch (err) {
-      if (err.message && err.message.includes('גדול מדי')) throw err;
-      lastErr = err;
     }
   }
-  throw new Error('לא הצלחתי להוריד את הסיכום מהדרייב. פתח את הסיכום בלשונית סיכומים ובדוק שהשיתוף שלו הוא ״כל מי שיש לו את הקישור יכול לצפות״, ואז נסה שוב.');
+  const detail = [...new Set(failures)].join(' · ');
+  if (failures.some(f => f === 'HTML')) {
+    throw driveError('html', `הדרייב החזיר דף אינטרנט במקום את הקובץ (כנראה השיתוף לא פתוח). פתח את הסיכום בלשונית סיכומים ובדוק שהשיתוף הוא ״כל מי שיש לו את הקישור יכול לצפות״. [${detail}]`);
+  }
+  if (failures.some(f => f.startsWith('HTTP'))) {
+    throw driveError('http', `ההורדה מהדרייב נכשלה (${detail}). בדוק שהשיתוף של הסיכום הוא ״כל מי שיש לו את הקישור יכול לצפות״ ונסה שוב.`);
+  }
+  throw driveError('network', `לא הצלחתי להוריד את הסיכום מהדרייב — בעיית חיבור (${detail}). בדוק אינטרנט ונסה שוב; אם הקובץ גדול, זה יכול לקחת זמן.`);
 }
 
 export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], systemInstruction = '', jsonMode = false }) {
