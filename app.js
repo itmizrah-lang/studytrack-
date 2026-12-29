@@ -17,6 +17,7 @@ import {
   saveAiConfig,
   fetchAvailableModels,
   callGemini,
+  fetchDriveFilePart,
   buildSummarizePrompt,
   buildExtractFormulasPrompt,
   buildHintPrompt,
@@ -161,6 +162,8 @@ const ui = {
   aiToolTab: 'summarize', // 'summarize' | 'formulas'
   aiBriefingText: '',
   aiSummaryResult: '',
+  aiSummarySourceTitle: '',
+  aiSourceResourceId: '',
   aiExtractedFormulas: [],
   mediaCache: new Map(), // in-memory dataUrl cache for rendered thumbs
   lastAiImage: null
@@ -1643,6 +1646,26 @@ function renderStuckPage(container) {
 // =====================================================
 // VIEW 5: Built-In AI Studio (BYOK Gemini)
 // =====================================================
+// Resources of a course that the AI can summarize directly: Drive file links
+// (the seeded lesson summaries). Folders / plain links / notes are excluded.
+function getCourseDriveResources(courseId) {
+  return store.state.resources
+    .filter(r => r.courseId === courseId && parseDriveFileId(r.url))
+    .sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'he', { numeric: true }));
+}
+
+function aiResourceOptionsHtml(courseId) {
+  const list = getCourseDriveResources(courseId);
+  return `<option value="">ללא — אדביק/אעלה בעצמי</option>` +
+    list.map(r => `<option value="${esc(r.id)}" ${r.id === ui.aiSourceResourceId ? 'selected' : ''}>${esc(r.title)}</option>`).join('');
+}
+
+function buildAiSummaryTitle(sourceTitle) {
+  return sourceTitle
+    ? `סיכום AI — ${sourceTitle}`
+    : `סיכום AI — ${new Date().toLocaleDateString('he-IL')}`;
+}
+
 function renderAiPage(container) {
   const aiCfg = getAiConfig();
   const courses = store.state.courses;
@@ -1686,6 +1709,14 @@ function renderAiPage(container) {
       </div>
 
       <div class="field">
+        <label>בחר סיכום קיים מהאפליקציה (מהדרייב) — בלי להעלות כלום</label>
+        <select class="select" id="ai-resource-select">
+          ${aiResourceOptionsHtml(defaultCourseId)}
+        </select>
+        <div class="small muted" id="ai-resource-hint">${getCourseDriveResources(defaultCourseId).length ? 'ה־AI יוריד את הקובץ מהדרייב ויסכם אותו ישירות.' : 'אין עדיין סיכומי דרייב בקורס הזה — אפשר להדביק טקסט או להעלות תמונה למטה.'}</div>
+      </div>
+
+      <div class="field">
         <label>${ui.aiToolTab === 'summarize' ? 'הדבק טקסט מסיכום / תמלול הרצאה (או צרף תמונה בלבד)' : 'הדבק טקסט של הרצאה / סיכום עם נוסחאות (או צרף תמונה)'}</label>
         <textarea class="textarea" id="ai-raw-text" style="min-height:130px;" placeholder="הדבק כאן קטע מהשיעור, ממצגת או מהמחברת..."></textarea>
       </div>
@@ -1722,39 +1753,65 @@ function renderAiPage(container) {
   });
 
   const getCourseObj = () => getCourse(container.querySelector('#ai-course-select').value);
+  const getSourceResource = () => {
+    const id = container.querySelector('#ai-resource-select')?.value || '';
+    return id ? store.state.resources.find(r => r.id === id) || null : null;
+  };
+
+  container.querySelector('#ai-course-select').onchange = (e) => {
+    ui.aiSourceResourceId = '';
+    const sel = container.querySelector('#ai-resource-select');
+    sel.innerHTML = aiResourceOptionsHtml(e.target.value);
+    const hint = container.querySelector('#ai-resource-hint');
+    if (hint) hint.textContent = getCourseDriveResources(e.target.value).length
+      ? 'ה־AI יוריד את הקובץ מהדרייב ויסכם אותו ישירות.'
+      : 'אין עדיין סיכומי דרייב בקורס הזה — אפשר להדביק טקסט או להעלות תמונה למטה.';
+  };
+  container.querySelector('#ai-resource-select').onchange = (e) => {
+    ui.aiSourceResourceId = e.target.value;
+  };
 
   container.querySelector('#btn-ai-copy-prompt').onclick = () => {
     const c = getCourseObj();
     const raw = container.querySelector('#ai-raw-text').value.trim();
+    const src = getSourceResource();
+    const rawWithSrc = raw || (src ? `(מצורף קובץ הסיכום ״${src.title}״ מהדרייב: ${src.url})` : '');
     const p = ui.aiToolTab === 'summarize'
-      ? buildSummarizePrompt({ courseName: c?.name, rawText: raw })
-      : buildExtractFormulasPrompt({ courseName: c?.name, rawText: raw });
+      ? buildSummarizePrompt({ courseName: c?.name, rawText: rawWithSrc })
+      : buildExtractFormulasPrompt({ courseName: c?.name, rawText: rawWithSrc });
     copyText(p, 'הפרומפט הועתק — הדבק בכל צ׳אט AI!');
   };
 
   container.querySelector('#btn-ai-run').onclick = async () => {
     const c = getCourseObj();
     const raw = container.querySelector('#ai-raw-text').value.trim();
-    if (!raw && !ui.lastAiImage) {
-      toast('הדבק טקסט או העלה תמונה תחילה', 'warning');
+    const src = getSourceResource();
+    if (!raw && !ui.lastAiImage && !src) {
+      toast('בחר סיכום קיים מהאפליקציה, הדבק טקסט או העלה תמונה תחילה', 'warning');
       return;
     }
     const btn = container.querySelector('#btn-ai-run');
     btn.disabled = true;
-    btn.innerHTML = `${icon('sparkle')} מנתח...`;
+    btn.innerHTML = `${icon('sparkle')} ${src ? 'מוריד את הסיכום מהדרייב...' : 'מנתח...'}`;
 
     try {
+      const fileParts = src ? [await fetchDriveFilePart(parseDriveFileId(src.url))] : [];
+      if (src) btn.innerHTML = `${icon('sparkle')} מנתח...`;
+      const rawWithSrc = raw || (src ? `(מצורף קובץ הסיכום ״${src.title}״ — סכם אותו)` : '');
       if (ui.aiToolTab === 'summarize') {
         const out = await callGemini({
-          prompt: buildSummarizePrompt({ courseName: c?.name, rawText: raw }),
-          imageDataUrl: ui.lastAiImage
+          prompt: buildSummarizePrompt({ courseName: c?.name, rawText: rawWithSrc }),
+          imageDataUrl: ui.lastAiImage,
+          fileParts
         });
         ui.aiSummaryResult = out;
+        ui.aiSummarySourceTitle = src ? src.title : '';
         renderAiResults(container.querySelector('#ai-result-zone'), c);
       } else {
         const out = await callGemini({
-          prompt: buildExtractFormulasPrompt({ courseName: c?.name, rawText: raw }),
+          prompt: buildExtractFormulasPrompt({ courseName: c?.name, rawText: rawWithSrc }),
           imageDataUrl: ui.lastAiImage,
+          fileParts,
           jsonMode: true
         });
         ui.aiExtractedFormulas = parseFormulaJson(out);
@@ -1796,13 +1853,14 @@ function renderAiResults(zone, course) {
       await store.upsert('resources', {
         courseId: course.id,
         type: 'ai',
-        title: `סיכום AI — ${new Date().toLocaleDateString('he-IL')}`,
+        title: buildAiSummaryTitle(ui.aiSummarySourceTitle),
         url: '',
         content: ui.aiSummaryResult,
         targetCourseId: ''
       });
       toast('הסיכום נשמר בלשונית סיכומים של הקורס!', 'success');
       ui.aiSummaryResult = '';
+      ui.aiSummarySourceTitle = '';
       navigate('course', { courseId: course.id, courseTab: 'resources' });
     };
   } else if (ui.aiToolTab === 'formulas' && ui.aiExtractedFormulas.length) {

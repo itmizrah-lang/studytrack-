@@ -58,13 +58,71 @@ function dataUrlToInlinePart(dataUrl) {
   return { inline_data: { mime_type: m[1], data: m[2] } };
 }
 
-export async function callGemini({ prompt, imageDataUrl = null, systemInstruction = '', jsonMode = false }) {
+// Gemini inline-data requests are capped (~20MB total incl. base64 overhead),
+// so a Drive PDF bigger than this cannot be sent inline.
+export const MAX_INLINE_FILE_BYTES = 15 * 1024 * 1024;
+
+// drive.google.com/uc?export=download is CORS-blocked (403, no ACAO header),
+// but drive.usercontent.google.com serves the same public file with
+// Access-Control-Allow-Origin: * — verified 2026-12-29 against a seeded
+// summary, so fetch() works from the GitHub Pages origin.
+export function driveDownloadUrls(fileId) {
+  const id = encodeURIComponent(fileId);
+  return [
+    `https://drive.usercontent.google.com/download?id=${id}&export=download`,
+    `https://drive.google.com/uc?export=download&id=${id}`
+  ];
+}
+
+function sniffMimeType(bytes) {
+  if (bytes.length > 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return 'application/pdf'; // %PDF
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length > 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  return null;
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+// Download a public (anyone-with-the-link) Drive file and return it as a
+// Gemini inline_data part. Throws Hebrew, user-facing errors.
+export async function fetchDriveFilePart(fileId, fetchImpl = fetch) {
+  let lastErr = null;
+  for (const url of driveDownloadUrls(fileId)) {
+    try {
+      const res = await fetchImpl(url);
+      if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const mime = sniffMimeType(buf);
+      if (!mime) { lastErr = new Error('not-a-file'); continue; } // e.g. HTML sign-in/virus-scan page
+      if (buf.length > MAX_INLINE_FILE_BYTES) {
+        throw new Error(`הקובץ גדול מדי לסיכום ישיר (${(buf.length / 1048576).toFixed(1)}MB, המקסימום כ־15MB). נסה סיכום קצר יותר או הדבק טקסט ידנית.`);
+      }
+      return { inline_data: { mime_type: mime, data: bytesToBase64(buf) }, sizeBytes: buf.length };
+    } catch (err) {
+      if (err.message && err.message.includes('גדול מדי')) throw err;
+      lastErr = err;
+    }
+  }
+  throw new Error('לא הצלחתי להוריד את הסיכום מהדרייב. פתח את הסיכום בלשונית סיכומים ובדוק שהשיתוף שלו הוא ״כל מי שיש לו את הקישור יכול לצפות״, ואז נסה שוב.');
+}
+
+export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], systemInstruction = '', jsonMode = false }) {
   const { apiKey, model } = getAiConfig();
   if (!apiKey) {
     throw new Error('NO_KEY');
   }
 
   const parts = [];
+  for (const fp of fileParts || []) {
+    if (fp && fp.inline_data) parts.push({ inline_data: fp.inline_data });
+  }
   if (imageDataUrl) {
     const imgPart = dataUrlToInlinePart(imageDataUrl);
     if (imgPart) parts.push(imgPart);
@@ -112,7 +170,7 @@ export function buildSummarizePrompt({ courseName, rawText }) {
 • נוסחאות חשובות אם יש (בתוך LaTeX ברור)
 
 החומר:
-${rawText || '(מצורפת תמונה של דף/לוח/סיכום)'}`;
+${rawText || '(מצורף קובץ PDF / תמונה של דף/לוח/סיכום)'}`;
 }
 
 export function buildExtractFormulasPrompt({ courseName, rawText }) {
@@ -128,7 +186,7 @@ export function buildExtractFormulasPrompt({ courseName, rawText }) {
 ]
 
 החומר:
-${rawText || '(מצורפת תמונה של דף/לוח/סיכום)'}`;
+${rawText || '(מצורף קובץ PDF / תמונה של דף/לוח/סיכום)'}`;
 }
 
 export function buildHintPrompt({ courseName, assignmentTitle, questionText, formulasList, mode = 'hint' }) {
