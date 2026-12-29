@@ -145,50 +145,103 @@ async function readResponseBytes(res, onProgress) {
   return buf;
 }
 
-// Download a public (anyone-with-the-link) Drive file and return it as a
-// Gemini inline_data part. Throws Hebrew, user-facing errors that say
-// what actually failed (network / HTTP status / HTML page / too large).
-export async function fetchDriveFilePart(fileId, fetchImpl = fetch, onProgress = null) {
+// XHR download — Safari PWA fetch() cross-origin is flaky ("Load failed"
+// on iPad even for small files, 2026-12-29), XHR often succeeds where
+// fetch fails. Resolves {buf, ctype}; rejects driveError-coded errors.
+function xhrDownload(url, onProgress, xhrImpl) {
+  return new Promise((resolve, reject) => {
+    let xhr;
+    try { xhr = new xhrImpl(); } catch (e) { reject(driveError('network', `XHR unavailable: ${e.message || e}`)); return; }
+    xhr.open('GET', url, true);
+    xhr.responseType = 'arraybuffer';
+    xhr.onprogress = (e) => {
+      if (e.total > MAX_INLINE_FILE_BYTES) { try { xhr.abort(); } catch (_) {} reject(driveError('too-large', `הקובץ גדול מדי לסיכום ישיר (${mb(e.total)}MB, המקסימום כ־15MB).`)); return; }
+      if (e.total > 10 * 1024 * 1024 && e.loaded === 0) onProgress?.({ phase: 'large', received: 0, total: e.total });
+      onProgress?.({ phase: 'download', received: e.loaded, total: e.total || 0 });
+    };
+    xhr.onload = () => {
+      if (xhr.status < 200 || xhr.status >= 300) { reject(driveError('http', `HTTP ${xhr.status}`)); return; }
+      const buf = new Uint8Array(xhr.response || new ArrayBuffer(0));
+      if (buf.length > MAX_INLINE_FILE_BYTES) { reject(driveError('too-large', `הקובץ גדול מדי לסיכום ישיר (${mb(buf.length)}MB, המקסימום כ־15MB).`)); return; }
+      let ctype = '';
+      try { ctype = (xhr.getResponseHeader?.('content-type') || '').toLowerCase(); } catch (_) {}
+      resolve({ buf, ctype });
+    };
+    xhr.onerror = () => reject(driveError('network', 'XHR network error (Load failed)'));
+    xhr.ontimeout = () => reject(driveError('network', 'XHR timeout'));
+    xhr.onabort = () => {};
+    try { xhr.send(); } catch (e) { reject(driveError('network', `XHR send failed: ${e.message || e}`)); }
+  });
+}
+
+async function fetchDownload(url, fetchImpl, onProgress) {
+  const res = await fetchImpl(url);
+  if (!res.ok) throw driveError('http', `HTTP ${res.status}`);
+  const ctype = (res.headers?.get?.('content-type') || '').toLowerCase();
+  const buf = await readResponseBytes(res, onProgress);
+  return { buf, ctype };
+}
+
+// Gemini file_data part pointing at the public Drive download URL —
+// Google fetches it server-side, bypassing Safari entirely. Last resort
+// when local download fails; if Gemini rejects it, its exact error is
+// surfaced to the user (see callGemini).
+export function driveFileUriPart(fileId) {
+  return {
+    file_data: {
+      mime_type: 'application/pdf',
+      file_uri: driveDownloadUrls(fileId)[0]
+    },
+    via: 'file_uri'
+  };
+}
+
+// Get a public (anyone-with-the-link) Drive file as a Gemini part.
+// Fallback chain: XHR download → fetch download → file_data/file_uri
+// (Google fetches server-side). Local size guard applies only to the
+// download paths; file_uri may still fail at Gemini for very large
+// files, and that error is shown verbatim.
+// deps: { fetchImpl, xhrImpl, onProgress } — injectable for tests;
+// legacy call fetchDriveFilePart(id, fetchFn, onProgress) still works.
+export async function fetchDriveFilePart(fileId, deps = {}, onProgressArg = null) {
+  if (typeof deps === 'function') deps = { fetchImpl: deps, onProgress: onProgressArg };
+  const fetchImpl = deps.fetchImpl || (typeof fetch !== 'undefined' ? fetch : null);
+  const xhrImpl = deps.xhrImpl || (typeof XMLHttpRequest !== 'undefined' ? XMLHttpRequest : null);
+  const onProgress = deps.onProgress || onProgressArg || null;
+  const urls = driveDownloadUrls(fileId);
   const failures = [];
-  for (const url of driveDownloadUrls(fileId)) {
-    for (let attempt = 0; attempt < 2; attempt++) { // one retry on transient network failure
-      try {
-        const res = await fetchImpl(url);
-        if (!res.ok) {
-          failures.push(`HTTP ${res.status}`);
-          break; // HTTP errors won't fix themselves on retry; try fallback URL
-        }
-        const ctype = (res.headers?.get?.('content-type') || '').toLowerCase();
-        const buf = await readResponseBytes(res, onProgress);
-        const mime = sniffMimeType(buf);
-        if (!mime) {
-          failures.push(ctype.includes('text/html') ? 'HTML' : `not-a-file (${ctype || 'unknown'}, ${mb(buf.length)}MB)`);
-          break; // interstitial/sign-in page; try fallback URL
-        }
-        onProgress?.({ phase: 'encode', received: buf.length, total: buf.length });
-        return {
-          inline_data: { mime_type: mime, data: await bytesToBase64(buf) },
-          sizeBytes: buf.length,
-          largeFile: buf.length > 10 * 1024 * 1024
-        };
-      } catch (err) {
-        if (err.code === 'too-large') throw err;
-        failures.push(`network: ${err.message || err}`);
-        if (attempt === 0) await new Promise(r => setTimeout(r, 800));
-      }
+  const attempts = [];
+  if (xhrImpl) for (const url of urls) attempts.push(['xhr', url]);
+  if (fetchImpl) attempts.push(['fetch', urls[0]]);
+  for (const [kind, url] of attempts) {
+    try {
+      const { buf, ctype } = kind === 'xhr'
+        ? await xhrDownload(url, onProgress, xhrImpl)
+        : await fetchDownload(url, fetchImpl, onProgress);
+      const mime = sniffMimeType(buf);
+      if (!mime) { failures.push(ctype.includes('text/html') ? 'HTML' : `not-a-file (${ctype || 'unknown'}, ${mb(buf.length)}MB)`); continue; }
+      onProgress?.({ phase: 'encode', received: buf.length, total: buf.length });
+      return {
+        inline_data: { mime_type: mime, data: await bytesToBase64(buf) },
+        sizeBytes: buf.length,
+        largeFile: buf.length > 10 * 1024 * 1024,
+        via: kind
+      };
+    } catch (err) {
+      failures.push(err.code === 'too-large' ? `too-large (${mb(MAX_INLINE_FILE_BYTES)}MB+)` : `${kind}: ${err.message || err}`);
+      // too-large / HTML / HTTP: other transports to same file won't
+      // change the outcome — go straight to file_uri fallback.
+      if (err.code === 'too-large' || err.code === 'http') break;
     }
   }
   const detail = [...new Set(failures)].join(' · ');
-  if (failures.some(f => f === 'HTML')) {
-    throw driveError('html', `הדרייב החזיר דף אינטרנט במקום את הקובץ (כנראה השיתוף לא פתוח). פתח את הסיכום בלשונית סיכומים ובדוק שהשיתוף הוא ״כל מי שיש לו את הקישור יכול לצפות״. [${detail}]`);
-  }
-  if (failures.some(f => f.startsWith('HTTP'))) {
-    throw driveError('http', `ההורדה מהדרייב נכשלה (${detail}). בדוק שהשיתוף של הסיכום הוא ״כל מי שיש לו את הקישור יכול לצפות״ ונסה שוב.`);
-  }
-  throw driveError('network', `לא הצלחתי להוריד את הסיכום מהדרייב — בעיית חיבור (${detail}). בדוק אינטרנט ונסה שוב; אם הקובץ גדול, זה יכול לקחת זמן.`);
+  onProgress?.({ phase: 'direct', detail });
+  const part = driveFileUriPart(fileId);
+  part.downloadError = detail;
+  return part;
 }
 
-export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], systemInstruction = '', jsonMode = false }) {
+export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], fileUriParts = [], systemInstruction = '', jsonMode = false, fetchImpl = null }) {
   const { apiKey, model } = getAiConfig();
   if (!apiKey) {
     throw new Error('NO_KEY');
@@ -197,6 +250,11 @@ export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], 
   const parts = [];
   for (const fp of fileParts || []) {
     if (fp && fp.inline_data) parts.push({ inline_data: fp.inline_data });
+    else if (fp && fp.file_data) parts.push({ file_data: fp.file_data });
+  }
+  for (const fp of fileUriParts || []) {
+    if (fp && fp.file_data) parts.push({ file_data: fp.file_data });
+    else if (fp && fp.file_uri) parts.push({ file_data: { mime_type: fp.mime_type || 'application/pdf', file_uri: fp.file_uri } });
   }
   if (imageDataUrl) {
     const imgPart = dataUrlToInlinePart(imageDataUrl);
@@ -218,7 +276,7 @@ export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], 
   }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, {
+  const res = await (fetchImpl || fetch)(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
@@ -226,7 +284,13 @@ export async function callGemini({ prompt, imageDataUrl = null, fileParts = [], 
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `שגיאה מ-Gemini (${res.status})`);
+    const exact = err?.error?.message || '';
+    const e = new Error(exact
+      ? `Gemini דחה את הבקשה (${res.status}): ${exact}`
+      : `שגיאה מ-Gemini (${res.status})`);
+    e.code = 'gemini';
+    e.status = res.status;
+    throw e;
   }
 
   const data = await res.json();
