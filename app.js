@@ -3076,8 +3076,10 @@ function init() {
   });
 
   // First-time cloud sign-in prompt
-  store.onCloudPrompt = async (isDemo) => {
-    if (isDemo) return false; // Start clean in cloud instead of pushing demo items
+  store.onCloudPrompt = async (isDemo, hasRealData) => {
+    // Only pure demo data starts clean silently; real courses (including
+    // the seeded year-2 semester-A ones) always get asked about.
+    if (isDemo && !hasRealData) return false;
     return await confirmDialog(
       'העלאת הנתונים מהמכשיר לענן',
       'חשבון הענן שלך עדיין ריק, אבל יש נתונים שמורים על המכשיר הזה. האם להעלות אותם לענן כדי שיסונכרנו לכל המכשירים?',
