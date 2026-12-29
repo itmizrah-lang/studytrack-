@@ -40,14 +40,14 @@ function isoTimeOffset(days) {
 // ---------- Year 2 / Semester A course seed (additive, one-time) ----------
 // Ensures the owner's year-2 semester-A courses and their formula sheets
 // exist. Runs once per data set (prefs.seededYear2SemesterA), only adds
-// missing items, and never overwrites existing fields — pinnedFormulaUrl
-// and exam dates are filled only when empty. Deleting a seeded course
+// missing items, and never overwrites existing fields — code, credits,
+// pinnedFormulaUrl and exam dates are filled only when empty. Deleting a seeded course
 // afterwards will not bring it back.
 const YEAR2_SEMESTER_A_COURSES = [
-  { id: 'crs_physics_3', name: 'פיזיקה ג', code: '', credits: '', color: '#38bdf8',
+  { id: 'crs_physics_3', name: 'פיזיקה ג', code: '141040', credits: 3.5, color: '#38bdf8',
     pinnedFormulaUrl: './formulas/physics-3.b64', examDate: '2027-01-24', examDateB: '2027-02-21',
     matchName: n => /פיזיקה(ג|3)/.test(n) },
-  { id: 'crs_complex_functions', name: 'פונקציות מרוכבות', code: '', credits: '', color: '#a78bfa',
+  { id: 'crs_complex_functions', name: 'פונקציות מרוכבות', code: '120511', credits: 3.5, color: '#a78bfa',
     pinnedFormulaUrl: './formulas/complex-functions.b64', examDate: '2027-01-20', examDateB: '2027-02-18',
     matchName: n => n.includes('פונקציותמרוכבות') },
   { id: 'crs_160010', name: 'מבוא לכימיה כללית', code: '160010', credits: 2.5, color: '#34d399',
@@ -98,6 +98,8 @@ export function ensureYear2SemesterA(state) {
       state.courses.push(course);
     } else {
       // Existing course: fill only empty fields, never overwrite or move it.
+      if (!String(course.code || '').trim() && spec.code) course.code = spec.code;
+      if ((course.credits === '' || course.credits == null) && spec.credits !== '') course.credits = spec.credits;
       if (!course.pinnedFormulaUrl && spec.pinnedFormulaUrl) course.pinnedFormulaUrl = spec.pinnedFormulaUrl;
       if (!course.examDate && spec.examDate) course.examDate = spec.examDate;
       if (!course.examDateB && spec.examDateB) course.examDateB = spec.examDateB;
