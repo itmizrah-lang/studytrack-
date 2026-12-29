@@ -1804,7 +1804,11 @@ function renderAiPage(container) {
     btn.innerHTML = `${icon('sparkle')} ${src ? 'מוריד את הסיכום מהדרייב...' : 'מנתח...'}`;
 
     try {
-      const fileParts = src ? [await fetchDriveFilePart(parseDriveFileId(src.url))] : [];
+      const fileParts = src ? [await fetchDriveFilePart(parseDriveFileId(src.url), fetch, (p) => {
+        if (p.phase === 'large') btn.innerHTML = `${icon('sparkle')} קובץ גדול (${(p.total / 1048576).toFixed(1)}MB) — מוריד, יכול לקחת זמן...`;
+        else if (p.phase === 'download' && p.total) btn.innerHTML = `${icon('sparkle')} מוריד מהדרייב... ${Math.round(p.received / p.total * 100)}%`;
+        else if (p.phase === 'encode') btn.innerHTML = `${icon('sparkle')} מכין את הקובץ ל-AI...`;
+      })] : [];
       if (src) btn.innerHTML = `${icon('sparkle')} מנתח...`;
       const rawWithSrc = raw || (src ? `(מצורף קובץ הסיכום ״${src.title}״ — סכם אותו)` : '');
       if (ui.aiToolTab === 'summarize') {
